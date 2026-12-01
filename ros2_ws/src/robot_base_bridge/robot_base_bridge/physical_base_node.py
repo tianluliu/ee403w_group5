@@ -42,7 +42,7 @@ class PhysicalBase(Node):
             cfg.require_complete("physical_drive")
         self._motion = motion
         self._cfg = cfg
-        self._clock = SystemClock()
+        self._bridge_clock = SystemClock()
         self._steady = Clock(clock_type=ClockType.STEADY_TIME)
         self._sample = None
         self._status = None
@@ -62,7 +62,7 @@ class PhysicalBase(Node):
             self._subscriber = self.create_subscription(TwistStamped, "/cmd_vel", self._on_command, 1)
 
         transport = SerialTransport(cfg.serial.arduino_port, baud=cfg.serial.arduino_baud)
-        self._bridge = MotorBridge(transport, cfg, self._clock, poll_ms=2)
+        self._bridge = MotorBridge(transport, cfg, self._bridge_clock, poll_ms=2)
         self._session = MotionSession(self._bridge)
         try:
             info = self._bridge.connect()
@@ -89,7 +89,7 @@ class PhysicalBase(Node):
         v, w = msg.twist.linear.x, msg.twist.angular.z
         unused = (msg.twist.linear.y, msg.twist.linear.z, msg.twist.angular.x, msg.twist.angular.y)
         twist = Twist(v, w) if math.isfinite(v) and math.isfinite(w) and not any(unused) else None
-        self._last_command = (twist, stamp_ns, self._clock.now_ms())
+        self._last_command = (twist, stamp_ns, self._bridge_clock.now_ms())
 
     def _current_command(self):
         if self._last_command is None:
@@ -97,7 +97,7 @@ class PhysicalBase(Node):
         twist, stamp_ns, arrival = self._last_command
         timeout = self._cfg.limits.cmd_ttl_ms
         ros_age_ns = self.get_clock().now().nanoseconds - stamp_ns
-        if 0 <= ros_age_ns < timeout * 1_000_000 and self._clock.now_ms() - arrival < timeout:
+        if 0 <= ros_age_ns < timeout * 1_000_000 and self._bridge_clock.now_ms() - arrival < timeout:
             return twist
         return None
 
@@ -127,7 +127,7 @@ class PhysicalBase(Node):
         try:
             self._sample = self._bridge.read_encoders()
             stamp = self.get_clock().now()
-            now = self._clock.now_ms()
+            now = self._bridge_clock.now_ms()
             if self._odometry is not None:
                 pose = self._odometry.update(self._sample, now)
                 if pose is not None:

@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "src"))
 try:
     import rclpy
     from nav_msgs.msg import Odometry
+    from rclpy.clock import ROSClock
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.node import Node
     from std_msgs.msg import String
@@ -52,6 +53,7 @@ class PhysicalBaseWiringTests(unittest.TestCase):
             base = PhysicalBase()
         self.addCleanup(base.destroy_node)
         self.addCleanup(base.shutdown_link)
+        self.assertIsInstance(base.get_clock(), ROSClock)
         client = Node("physical_base_test_client")
         self.addCleanup(client.destroy_node)
         executor.add_node(base)
