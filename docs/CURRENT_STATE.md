@@ -17,7 +17,12 @@ dynamic robot simulation
  -> autonomous NavigateToPose goals
 ```
 
-The Uno sketch implements protocol v1, MDD10A PWM/DIR output, and local quadrature counts. The supplied wiring is recorded in the real configuration with motor enable set to false. Upload and physical bench verification remain pending.
+The team reports successful USB-only watchdog testing and powered bench tests
+with each motor individually and both motors turning in opposite directions
+on firmware from `1711091`. The physical integration branch adds firmware
+`uno-1.1` with atomic encoder snapshots, exclusive USB serial, encoder
+odometry, and physical launch stages. Motor enable remains false. Reflash and
+physical ROS validation are pending.
 
 ## Exercised on Raspberry Pi
 
@@ -41,9 +46,8 @@ The Uno sketch implements protocol v1, MDD10A PWM/DIR output, and local quadratu
 
 ## Not yet verified on the final physical robot
 
-- Arduino firmware.
-- Real Pi-to-Arduino serial transport.
-- MDD10A control from the real Uno.
+- Pi-to-Arduino communication through the new ROS node and encoder-capable firmware.
+- The end-to-end ROS command path through the MDD10A.
 - Motor direction/duty calibration.
 - Final chassis dimensions and footprint.
 - Final LiDAR mounting transform.
@@ -133,16 +137,12 @@ Then tune exploration and compare against the baseline.
 
 ## Physical integration priority
 
-1. confirm exact motors and encoder availability
-2. choose physical odometry source
-3. build and bench-check the Arduino firmware
-4. implement real serial transport
-5. calibrate geometry and drivetrain
-6. wheels-up safety test
-7. low-speed physical motion test
-8. integrate real LiDAR + odometry + SLAM
-9. integrate Nav2
-10. integrate explorer
+1. Reflash the Uno and run the motor-disabled raw encoder and C1 probe.
+2. Measure drivetrain geometry, encoder/motor polarity, and LiDAR mount.
+3. Verify encoder odometry and TF before controlled manual motion.
+4. Verify physical SLAM while manually rolling or driving in a controlled session.
+5. Measure the footprint and validate Nav2 and collision monitoring.
+6. Validate frontier previews before any autonomous motion.
 
 ## Demo-only work
 
@@ -237,15 +237,18 @@ Replay harness local verification: `./scripts/test.sh all` passed 365 unit tests
 and MCAP preparation checks. Python compilation and `git diff --check` passed.
 No replay trial has been performed locally.
 
-## Uno firmware verification
+## Physical integration verification
 
-On macOS, `./scripts/test.sh all` passed 368 unit tests, including the Uno
-sketch with mocked pins and UART. Nine ROS integration tests skipped because
-the ROS environment was unavailable. `git diff --check` passed. Arduino CLI
-compiled for `arduino:avr:uno` with Arduino AVR Boards 1.8.8 and native AVR GCC
-14.4.0, using 6,546 bytes of flash and 566 bytes of static SRAM.
+The original bench firmware `1711091` was exercised by the team. The updated
+Uno sketch compiled for `arduino:avr:uno` using Arduino AVR Boards 1.8.8 with
+native AVR GCC 14.4.0. It uses 6,744 bytes of flash and 592 bytes of static SRAM.
 
-The [runbook](RUNBOOK.md#arduino-uno-firmware-on-macos) has the build, upload,
-and USB smoke checks. Firmware upload, reset-level PWM checks, wheels-up
-direction and watchdog tests, and encoder polarity verification remain pending.
-The encoder telemetry extension is proposed in [interfaces](interfaces.md#63-replies).
+On macOS, `./scripts/test.sh all` passed 385 host unit tests. Ten ROS
+integration tests skipped because Jazzy was unavailable, including the new
+motor-disabled physical node test with a simulated UART. Separate physical
+SLAM and Nav2 YAML parsed and passed configuration checks. `git diff --check`
+passed.
+
+See the [runbook](RUNBOOK.md#physical-robot-bringup-on-the-pi) for the raw probe,
+reflash, measurement and acceptance steps. Both ROS launch and powered motion
+on this integration branch require Pi validation.

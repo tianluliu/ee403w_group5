@@ -1,4 +1,4 @@
-# Simulation and Foxglove Runbook
+# Simulation, Physical Bringup and Foxglove Runbook
 
 ## Full autonomous simulation
 
@@ -216,8 +216,8 @@ avrdude -p m328p -c arduino -P /dev/cu.usbmodem1201 -b 115200 -D \
 ### USB-only smoke check
 
 Open a 115200 baud serial monitor with newline enabled, allow the board to
-finish resetting, then send the frames below. HELLO reports capability
-`01` and DISARMED. STAT reports DISARMED, both duties and TTL at zero, and
+finish resetting, then send the frames below. HELLO reports firmware
+`uno-1.1`, capability `03`, and DISARMED. STAT reports DISARMED, both duties and TTL at zero, and
 fault NONE immediately after reset.
 
 ```text
@@ -225,7 +225,7 @@ $HELLO,1*5F
 $STAT,2*0C
 ```
 
-The sketch counts both quadrature encoders locally. The Pololu 37D 131:1
+The sketch exposes both quadrature counters through the optional `ENC` request. The Pololu 37D 131:1
 gearing is nominally 131.25:1, giving 8,400 counts per gearbox output
 revolution with all four edges counted. Verify polarity and counts on the
 bench before configuring odometry. [Pololu motor specifications](https://www.pololu.com/product/4756/specs)
@@ -233,3 +233,201 @@ bench before configuring odometry. [Pololu motor specifications](https://www.pol
 Keep `safety.motors_enabled = false` throughout this integration. The next
 hardware check is a wheels-up bench test of direction, duty, TTL, link loss,
 and explicit re-arming while observing PWM.
+
+## Physical robot bringup on the Pi
+
+Reflash the updated [Uno sketch](../firmware/rover_uno/rover_uno.ino) using the
+macOS procedure above with motor power disconnected. Keep the verified Uno
+pin map and existing wiring. The earlier bench firmware reports capability
+`01`; this branch needs firmware `uno-1.1` with capability `03`.
+
+### Install and build
+
+On Ubuntu 24.04 with ROS 2 Jazzy installed, run the following in Bash.
+Use the repo's pinned C1 source dependency.
+
+```bash
+sudo apt update
+sudo apt install python3-serial python3-vcstool python3-colcon-common-extensions \
+  ros-jazzy-slam-toolbox ros-jazzy-navigation2 ros-jazzy-nav2-bringup \
+  ros-jazzy-foxglove-bridge ros-jazzy-tf2-tools
+cd ~/ee403w_group5
+source /opt/ros/jazzy/setup.bash
+if [ ! -d ros2_ws/src/sllidar_ros2 ]; then
+  vcs import ros2_ws/src < ros2_ws/dependencies.repos
+fi
+cd ros2_ws
+colcon build --symlink-install
+source install/setup.bash
+cd ..
+export LIDAR_ROBOT_ROOT="$PWD"
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+```
+
+For each later terminal, run:
+
+```bash
+cd ~/ee403w_group5
+source /opt/ros/jazzy/setup.bash
+source ros2_ws/install/setup.bash
+export LIDAR_ROBOT_ROOT="$PWD"
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+```
+
+### Detect both USB devices and run the raw probe
+
+Keep the MDD10A motor supply disconnected and leave
+`safety.motors_enabled = false`. Identify the devices by plugging them in
+one at a time, then set `serial.arduino_port` and `serial.lidar_port` in
+`config/robot.toml` to the observed by-id paths. If a device has no
+persistent symlink, use its observed tty path. The defaults are development
+fallbacks.
+
+```bash
+ls -l /dev/serial/by-id/ /dev/ttyACM* /dev/ttyUSB* 2>/dev/null
+id -nG
+```
+
+If the serial devices are owned by `dialout` and your user lacks that
+group, run `sudo usermod -aG dialout "$USER"`, then sign out and back in.
+
+```bash
+ros2 launch robot_bringup physical_hardware.launch.py probe_only:=true
+```
+
+From a second terminal with the setup above:
+
+```bash
+ros2 topic echo /physical/encoders
+ros2 topic echo /diagnostics --once
+ros2 topic hz /scan
+ros2 topic echo /scan --once --qos-reliability best_effort
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```
+
+The probe runs the Uno and the real C1 at 460800 baud in Standard mode.
+Check that HELLO shows `03`, STAT shows DISARMED with zero duty, and
+STOP/DISARM is acknowledged. Rotate each wheel independently by hand.
+Only its raw counter should change. Record the sign and magnitude for
+forward rotation. Confirm `/scan` is in `laser`, the rate is stable, and a
+flat target at a measured range agrees with the scan. Use `laser` as the
+Foxglove/RViz fixed frame for this probe. Odometry and TF begin at the
+calibrated hardware stage.
+
+### Measure and enter the production values
+
+Use `base_link` at the midpoint between the drive-wheel centers on the
+axle line for x/y, with +x forward and +y left. Define its z plane at floor
+height for this profile. Record the datum on the rover and in the test log.
+Use metres and radians.
+
+| Measure | Method | `config/robot.toml` field |
+|---|---|---|
+| Overall length and width | Measure the furthest outer front/rear and left/right extremities, including protrusions. The roughly 0.305 × 0.305 m chassis dimensions are descriptive. | `body.length_m`, `body.width_m` |
+| Outer footprint and clearance | Project wheels, mounts, wiring, and other protrusions onto the floor. Measure vertices relative to the datum and enter the ordered convex outer envelope as a TOML array of `[x, y]` points. Choose a small positive padding from clearance and measurement uncertainty. | `body.footprint`, `body.footprint_padding_m` |
+| Wheel diameter/radius | Measure the loaded rolling circumference over several marked turns on a flat surface and divide by 2π. Compare both wheels and check the result against a straight roll. | `drivetrain.wheel_radius_m` |
+| Track width | Measure center of left tread to center of right tread across the drive axle. Refine against a measured in-place turn using `(right distance − left distance) / yaw change`. | `drivetrain.track_width_m` |
+| LiDAR x and y | Drop a plumb line from the scan rotation center and measure its forward and left offsets from the datum. | `lidar.mount_x_m`, `lidar.mount_y_m` |
+| LiDAR height | Measure floor to the scan plane with the rover on level ground. | `lidar.mount_z_m` |
+| LiDAR yaw | Place a target along chassis +x. If the target's scan angle is θ, use −θ for the mount yaw and confirm with a second target to the left. Mount the scan plane level. | `lidar.mount_yaw_rad` |
+| Encoder scale and direction | Mark the tire, turn an exact number of output-wheel revolutions, and divide the absolute raw count change by turns. Compare both wheels against 8,400 counts per turn. Select signs that make forward counts positive. | `encoders.counts_per_wheel_rev`, `encoders.left_sign`, `encoders.right_sign` |
+| Motor direction and speed | With wheels raised, record which command sign turns each wheel forward. Confirm the motor SKU and use its rated free output speed at the appropriate voltage or a measured unloaded RPM. Refine the open-loop derate during controlled motion. | `drivetrain.left_motor_sign`, `drivetrain.right_motor_sign`, `drivetrain.output_free_speed_rpm`, `drivetrain.open_loop_derate` |
+
+The speed and motor-direction fields are required only when opting into
+motion. Footprint and padding are required for physical Nav2. The
+approximately 0.152 m height is descriptive. The actual 131.25:1 Pololu
+gearing and 64 counts per motor-shaft revolution using both edges of both
+channels give 8,400 counts per gearbox output revolution with direct
+wheel drive. Verify the exact installed SKU and wheel count on the bench.
+[Pololu 131:1 gearmotor specifications](https://www.pololu.com/product/4756/specs)
+
+### Calibrated hardware, odometry and TF
+
+Stop the raw probe before starting the calibrated graph. Keep motor power
+disconnected for hand-rotation checks. An incomplete hardware launch
+reports required geometry, mount, and encoder polarity values.
+
+```bash
+ros2 launch robot_bringup physical_hardware.launch.py
+```
+
+```bash
+ros2 topic echo /physical/encoders
+ros2 topic echo /odom --once
+ros2 topic hz /odom
+ros2 run tf2_ros tf2_echo odom base_link
+ros2 run tf2_ros tf2_echo base_link laser
+ros2 run tf2_tools view_frames
+ros2 topic info /tf --verbose
+ros2 topic info /tf_static --verbose
+```
+
+Check wheel distances against known turns. Roll forward to confirm positive
+x, and turn counterclockwise to confirm positive yaw. Compare straight
+distance and a measured rotation before accepting odometry. In hardware
+mode `physical_base` owns `odom -> base_link` and `physical_laser_mount`
+owns `base_link -> laser`. Add SLAM to get `map -> odom`.
+
+Repeat the independent wheels-up safety sequence from
+[physical test procedures](test_procedures.md#physical-integration-checks)
+before any powered ROS command. A controlled manual-motion session later
+requires measured motion settings, team authorization, a deliberate local
+change to `safety.motors_enabled`, and `enable_motion:=true` in the
+hardware-only launch. Use one stamped base-relative velocity publisher
+with a deadman. Prepare at rest and stop through the ROS services.
+
+```bash
+ros2 service call /physical_base/prepare_motion std_srvs/srv/Trigger '{}'
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```
+
+STOP clears pending commands, sends STOP and DISARM, and holds the base
+until explicitly prepared. If ROS or USB is unavailable, use the physical
+motor power disconnect. The independent Uno TTL and link watchdog provide
+the firmware backstop. Stop the launcher before running any direct serial
+tool so the Uno has a single owner.
+
+### Physical SLAM, navigation and frontier preview
+
+For the first map, leave motor power off and manually roll the rover.
+Stop the previous launch before moving to each stage.
+
+```bash
+ros2 launch robot_bringup physical_slam.launch.py
+```
+
+```bash
+ros2 topic echo /map --once --qos-durability transient_local
+ros2 run tf2_ros tf2_echo map odom
+ros2 run tf2_tools view_frames
+ros2 launch foxglove_bridge foxglove_bridge_launch.xml
+```
+
+Connect Foxglove to the Pi on port 8765, set fixed frame `map`, and add
+`/map`, `/scan`, and TF. Verify straight walls, minimal ghosting and
+reasonable pose changes. SLAM Toolbox owns `map -> odom` and uses the
+separate physical settings with `restamp_tf: false`. Record any scan or
+transform timing issue before tuning.
+
+Once manual SLAM is verified and the polygon measured, start Nav2 in
+motor-disabled mode and inspect the collision monitor and both costmaps.
+
+```bash
+ros2 launch robot_bringup physical_nav.launch.py
+# Other terminal
+ros2 param get /local_costmap/local_costmap footprint
+ros2 param get /global_costmap/global_costmap footprint
+ros2 topic info /cmd_vel --verbose
+ros2 topic echo /collision_monitor_state
+```
+
+Both footprints should match the measured polygon, with padding configured
+in both costmaps. The collision monitor should be the only `/cmd_vel`
+publisher in navigation mode. An eventual powered Nav2 validation requires
+the calibrated motion config, `enable_motion:=true manual_slam_validated:=true`,
+and an explicit preparation at rest. Validate clearance and stop behavior
+before progressing.
+
+After Nav2 validation, preview the frontier goals with
+`ros2 launch robot_bringup physical_explore.launch.py`. This profile starts
+the explorer in dry-run mode and holds physical motion disabled.

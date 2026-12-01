@@ -60,15 +60,18 @@ At the documented software baseline, `./scripts/test.sh` passed 334 unit tests o
 - Frontier clustering, clearance filtering, safe goal placement, information gain, path-cost ranking, candidate persistence, Nav2 path validation, failed-goal suppression, and completion detection.
 - Foxglove visualization.
 
-## Not yet implemented/validated on the physical drivetrain
+## Physical drivetrain status
 
-- Real Arduino firmware.
-- Real Pi-to-Arduino serial transport.
-- Final motor wiring/calibration.
-- Final physical dimensions and LiDAR mount transform.
-- Trustworthy physical odometry/encoder integration.
-- Full physical launch profile.
-- Full autonomous hardware acceptance testing.
+- The team bench-tested the original Uno firmware and motor wiring. The physical
+  integration branch adds encoder telemetry, pyserial, encoder odometry, and
+  separate staged launch profiles.
+- Reflash and physical ROS validation are pending. Keep the real config motor
+  enable false until the team deliberately enables a controlled test.
+- Production launches require measured geometry and transform. The raw probe
+  publishes data without creating odometry or TF.
+- Only the physical base node owns the Uno port in ROS. Collision monitoring
+  owns the final physical navigation `/cmd_vel`. Keep the exploration launch
+  in preview until physical Nav2 validation is complete.
 
 Never claim physical validation from simulation.
 
@@ -90,11 +93,13 @@ robot_explorer
  -> /map
 ```
 
-Expected physical command path:
+Physical command path:
 
 ```text
 robot_explorer
  -> Nav2
+ -> velocity smoother
+ -> collision monitor
  -> /cmd_vel
  -> Pi motor bridge
  -> USB serial
@@ -104,7 +109,7 @@ robot_explorer
  -> motors
 ```
 
-Expected TF/sensing path:
+Physical TF/sensing path:
 
 ```text
 RPLIDAR C1 -> /scan

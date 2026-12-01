@@ -68,15 +68,17 @@ After baseline metrics exist:
 - [x] confirm whether encoders exist
 - [ ] measure wheel radius, track width, body footprint, and LiDAR mount
 - [ ] confirm battery/regulator/Uno power arrangement
-- [ ] confirm MDD10A PWM/DIR wiring and common ground
+- [x] confirm MDD10A PWM/DIR wiring and common ground
 - [ ] confirm hardware fuse/kill switch
-- [ ] choose physical odometry source
+- [x] choose wheel encoder odometry
 - [ ] fill `config/robot.toml` with measured values
 - [x] implement Arduino protocol-v1 firmware
 - [ ] verify Uno PWM and direction on the bench across USB reset and watchdog expiry
-- [ ] review optional encoder telemetry extension
-- [ ] implement real serial `Transport`
-- [ ] implement/connect the physical `/cmd_vel` bridge
+- [x] implement additive encoder telemetry
+- [ ] reflash the Uno and run physical encoder probes
+- [x] implement real serial `Transport`
+- [x] implement the physical `/cmd_vel` bridge
+- [ ] validate the physical `/cmd_vel` path on the Pi
 - [ ] wheels-up watchdog/stop test
 - [ ] low-speed controlled motor test
 
@@ -85,10 +87,12 @@ After baseline metrics exist:
 - [x] Ubuntu 24.04 ARM64 + ROS 2 Jazzy available on Pi
 - [x] RPLIDAR C1 can publish live scans
 - [ ] create measured `base_link -> laser` transform
-- [ ] publish trustworthy physical `odom -> base_link`
+- [x] implement the physical `odom -> base_link` publisher
+- [ ] validate calibrated odometry and sole TF ownership
 - [ ] run SLAM with real LiDAR + physical odometry
 - [ ] tune physical Nav2 footprint, limits, costmaps, and controller
-- [ ] integrate physical collision monitor
+- [x] wire physical collision monitor as the final velocity publisher
+- [ ] validate collision monitoring on the rover
 - [ ] run frontier explorer on the real robot
 
 ## Formal acceptance

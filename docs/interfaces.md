@@ -18,8 +18,11 @@ Status: current software interfaces for the documented baseline. Simulation/ROS 
 | Topic | Type | Current publisher | Main consumers | Status |
 |---|---|---|---|---|
 | `/scan` | `sensor_msgs/LaserScan` | `mock_robot_node` in simulation; `sllidar_node` on real C1 | SLAM Toolbox, Nav2 costmaps/collision monitor | implemented |
-| `/cmd_vel` | `geometry_msgs/Twist` | Nav2 collision-monitor output | `mock_robot_node`; future physical bridge | implemented in simulation |
-| `/odom` | `nav_msgs/Odometry` | `mock_robot_node` in simulation; physical source TBD | Nav2/TF consumers | implemented in simulation |
+| `/cmd_vel` | `geometry_msgs/Twist` | Nav2 collision-monitor output | `mock_robot_node` | simulation only |
+| `/cmd_vel` | `geometry_msgs/TwistStamped` | physical collision monitor or manual operator in hardware-only mode | `physical_base` | motion opt-in |
+| `/odom` | `nav_msgs/Odometry` | `mock_robot_node` or `physical_base`, depending on launch | Nav2/TF consumers | physical path requires calibration |
+| `/physical/encoders` | `std_msgs/String` JSON | `physical_base` at 1 Hz | operator | raw counts, wheel-forward deltas and velocities, pose, link/MCU state |
+| `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | `physical_base` at 1 Hz | operator | Uno health |
 | `/map` | `nav_msgs/OccupancyGrid` | SLAM Toolbox | Nav2, explorer, visualization | implemented |
 | `/tf` | `tf2_msgs/TFMessage` | SLAM/odometry publishers | all TF consumers | implemented |
 | `/tf_static` | `tf2_msgs/TFMessage` | LiDAR mount publisher | all TF consumers | implemented in simulation |
@@ -81,7 +84,7 @@ SLAM is intentionally absent. `robot_bringup` publishes a simulation-only identi
 | Edge | Intended owner |
 |---|---|
 | `map -> odom` | SLAM Toolbox |
-| `odom -> base_link` | selected physical odometry source |
+| `odom -> base_link` | `physical_base` from Uno encoder odometry |
 | `base_link -> laser` | static transform from measured mount |
 
 Exactly one publisher may own each edge.
@@ -107,7 +110,7 @@ Framing and mock behavior are implemented in:
 - `src/lidar_robot/mock_mcu.py`
 - `src/lidar_robot/bridge.py`
 
-The [Uno sketch](../firmware/rover_uno/rover_uno.ino) implements the same protocol. The mock is the executable reference. A real host serial `Transport` is pending.
+The [Uno sketch](../firmware/rover_uno/rover_uno.ino) implements this protocol. `SerialTransport` provides one exclusive pyserial connection and leaves parsing and sequence numbers to `MotorBridge`.
 
 ### 6.1 Framing
 
@@ -133,6 +136,7 @@ $<CMD>,<field>,<field>,...*<HH>\n
 | `STOP` | `seq` | zero outputs immediately |
 | `PING` | `seq` | liveness |
 | `STAT` | `seq` | state/output/status report |
+| `ENC` | `seq` | read atomic encoder snapshot when capability `0x02` is present |
 
 `left`/`right` are duty permille bounded by the MCU cap. `ttl_ms` must be 1..1000.
 
@@ -144,22 +148,25 @@ $<CMD>,<field>,<field>,...*<HH>\n
 | `NAK,seq,reason` | rejected |
 | `HELLO,seq,proto,fw_id,caps,state` | capability/state report |
 | `STAT,seq,state,left,right,ttl_remaining_ms,fault,uptime_ms` | status |
+| `ENC,seq,left_count,right_count,sample_uptime_ms,state` | cumulative raw left/right counts, sample time, and current MCU state |
 
 NAK reasons: `BAD_FRAME`, `BAD_ARGS`, `UNKNOWN_CMD`, `NOT_ARMED`, `RANGE`, `TTL`.
 
-Capability bit `0x01` indicates encoders. The Uno advertises it and counts
-both channels of both encoders on rising and falling edges. Its internal
-32-bit counters wrap modulo 2³² and track raw electrical direction. The v1
-`STAT` reply carries duty and watchdog state. The wire interface has no
-encoder count fields.
+Capability `0x01` indicates encoder hardware and `0x02` indicates optional
+`ENC` telemetry. Firmware `uno-1.1` advertises `03`. The two counters and
+sample uptime are captured together while AVR interrupts are masked. Each
+counter is rendered as signed decimal int32 and wraps at the signed
+boundaries. Uptime is uint32 milliseconds. The host takes signed modular
+deltas and applies the measured wheel-forward polarity. Each read is
+non-destructive. Resetting the MCU resets the counters. Any future
+software count reset would require a separate explicit command.
 
-Proposed telemetry extension for review: reserve a separate HELLO capability
-bit, for example `0x02`, for the optional `ENC,seq` request. Reply with
-`ENC,seq,left_count,right_count,sample_uptime_ms`. Capture both counters
-and sample time as one snapshot and report each count as an unsigned decimal
-32-bit value. The host can compute signed increments across rollover.
-Unextended v1 devices continue returning `UNKNOWN_CMD` for `ENC`.
-The existing HELLO, STAT and other command formats are preserved.
+The extension stays at protocol v1 because existing request and reply
+formats, sequence numbering, framing, and earlier capability bits retain
+their meaning. Updated hosts request `ENC` only when bit `0x02` is set.
+Older firmware can still handshake and replies `UNKNOWN_CMD` to an
+unsupported request. The physical ROS node requires the new capability
+and reports that the Uno needs to be reflashed if it is missing.
 
 ### 6.4 Safety behavior required of physical firmware
 
@@ -194,9 +201,21 @@ Current mock/default timing:
 - rejects unsafe mock-to-real configuration
 - fails safe to STOP
 
-A real byte transport and physical ROS bridge remain to be implemented.
+The physical base owns the serial connection and the motor commands. It
+allows bootloader startup after opening USB, flushes input, then performs
+HELLO and an acknowledged DISARM before sampling. It sends STOP and DISARM
+on orderly shutdown. Transport or odometry faults inhibit the node until
+operator restart. There is no automatic serial reconnect. An unexpected
+watchdog disarm inhibits motion until the operator calls
+`/physical_base/prepare_motion` in a motion-enabled launch.
 
-Protocol v1 has no encoder telemetry; adding it requires an intentional protocol version change.
+The physical `/cmd_vel` uses fresh, base-relative `TwistStamped` messages.
+A fresh zero or the motion preparation service establishes the stationary
+boundary for a new session. The `/physical_base/stop` Trigger service
+clears pending commands, sends STOP and DISARM, and holds the base until
+explicit preparation. Zero-speed and stale-command stops leave the Uno
+disarmed. The independent Uno TTL and watchdog remain active if host
+commands or communication stop.
 
 ## 7. Simulation/control interfaces
 
@@ -230,7 +249,7 @@ Before final physical integration, measure/confirm:
 - footprint/body dimensions
 - LiDAR x/y/z/yaw mount
 - motor output speed/calibration
-- encoder availability/details
+- each encoder and motor polarity, and independent count-scale verification
 
 ## Optional benchmark output
 

@@ -27,7 +27,7 @@ from .config import RobotConfig
 
 _SEQ = re.compile(r"[0-9]{1,5}")
 _INT = re.compile(r"-?[0-9]{1,5}")
-_NO_ARG_COMMANDS = ("HELLO", "ARM", "DISARM", "STOP", "PING", "STAT")
+_NO_ARG_COMMANDS = ("HELLO", "ARM", "DISARM", "STOP", "PING", "STAT", "ENC")
 
 
 def _seq_of(token: str) -> Optional[int]:
@@ -66,6 +66,7 @@ class MockMotorController:
         self._max_duty = max_duty_permille
         self._caps = caps
         self._fw_id = fw_id
+        self.encoder_counts = (0, 0)
         self._asm = protocol.FrameAssembler()
         self._link = Deadline(clock, link_timeout_ms)
         self._cmd: Optional[Deadline] = None
@@ -79,7 +80,8 @@ class MockMotorController:
 
     @classmethod
     def from_config(cls, cfg: RobotConfig, clock: Clock, *, observer=None) -> "MockMotorController":
-        caps = protocol.CAP_ENCODERS if cfg.encoders.present == "yes" else 0
+        caps = (protocol.CAP_ENCODERS | protocol.CAP_ENCODER_SNAPSHOT
+                if cfg.encoders.present == "yes" else 0)
         return cls(clock, link_timeout_ms=cfg.limits.link_timeout_ms,
                    max_duty_permille=cfg.limits.max_duty_permille, caps=caps, observer=observer)
 
@@ -166,7 +168,8 @@ class MockMotorController:
         return protocol.encode("NAK", seq, reason)
 
     def _handle(self, frame: protocol.Frame) -> bytes:
-        if frame.cmd not in protocol.HOST_COMMANDS:
+        if (frame.cmd not in protocol.HOST_COMMANDS or
+                (frame.cmd == "ENC" and not self._caps & protocol.CAP_ENCODER_SNAPSHOT)):
             seq = _seq_of(frame.fields[0]) if frame.fields else None
             return self._nak(seq or 0, protocol.REASON_UNKNOWN_CMD)
         seq = _seq_of(frame.fields[0]) if frame.fields else None
@@ -197,6 +200,9 @@ class MockMotorController:
             if self._diagnostic_previous_command != "STOP":
                 self._observe("stop", seq=seq)
             return self._ack(seq)
+        if frame.cmd == "ENC":
+            uptime = (self._clock.now_ms() - self._boot_ms) & 0xFFFFFFFF
+            return protocol.encode("ENC", seq, *self.encoder_counts, uptime, self.state)
         if frame.cmd == "STAT":
             uptime = (self._clock.now_ms() - self._boot_ms) & 0xFFFFFFFF
             return protocol.encode("STAT", seq, self.state, self._left, self._right,

@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <avr/interrupt.h>
+#include <util/atomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,7 +27,7 @@ static int16_t leftDuty, rightDuty;
 static uint16_t commandTtl;
 static uint32_t bootTime, linkTime, commandTime;
 
-// Counts wrap modulo 2^32. Each wheel has its own raw electrical polarity.
+// Store modulo-2^32 bits to avoid signed overflow in the ISR. ENC reports signed values.
 static volatile uint32_t leftCount, rightCount;
 static uint8_t leftPhase, rightPhase;
 
@@ -150,6 +151,12 @@ static bool number(const char *token, bool allowNegative, long &value) {
   return digits != 0;
 }
 
+static long signedCount(uint32_t bits) {
+  // Explicit two's-complement conversion, including INT32_MIN.
+  return bits <= INT32_MAX ? static_cast<long>(bits)
+                           : -1L - static_cast<long>(UINT32_MAX - bits);
+}
+
 static void handleFrame(uint32_t now) {
   char *cmd = strtok(rx + 1, ",");
   long parsedSeq;
@@ -162,9 +169,10 @@ static void handleFrame(uint32_t now) {
   const bool arm = strcmp(cmd, "ARM") == 0;
   const bool disarm = strcmp(cmd, "DISARM") == 0;
   const bool stop = strcmp(cmd, "STOP") == 0;
+  const bool enc = strcmp(cmd, "ENC") == 0;
   const bool stat = strcmp(cmd, "STAT") == 0;
 
-  if (!(drive || hello || arm || disarm || stop || stat || strcmp(cmd, "PING") == 0)) {
+  if (!(drive || hello || arm || disarm || stop || stat || enc || strcmp(cmd, "PING") == 0)) {
     return reject(seq, "UNKNOWN_CMD", false);
   }
   if (!validSeq || (!drive && arg)) {
@@ -190,7 +198,16 @@ static void handleFrame(uint32_t now) {
     commandTime = now;
     commandTtl = ttl;
   } else if (hello) {
-    return reply("HELLO,%u,1,uno-1.0,01,%s", seq, state());
+    return reply("HELLO,%u,1,uno-1.1,03,%s", seq, state());
+  } else if (enc) {
+    uint32_t left, right, sample;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+      left = leftCount;
+      right = rightCount;
+      sample = millis() - bootTime;
+    }
+    return reply("ENC,%u,%ld,%ld,%lu,%s", seq, signedCount(left), signedCount(right),
+                 static_cast<unsigned long>(sample), state());
   } else if (stat) {
     const unsigned remaining = commandTtl ? commandTtl - (now - commandTime) : 0;
     return reply("STAT,%u,%s,%d,%d,%u,%s,%lu", seq, state(), leftDuty, rightDuty,

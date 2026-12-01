@@ -1,0 +1,77 @@
+"""Exercise the physical ROS node with an in-memory, motor-disabled Uno."""
+
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+
+try:
+    import rclpy
+    from nav_msgs.msg import Odometry
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.node import Node
+    from std_msgs.msg import String
+    from std_srvs.srv import Trigger
+    from tf2_msgs.msg import TFMessage
+    from robot_base_bridge.physical_base_node import PhysicalBase
+    HAVE_ROS = True
+except ImportError:
+    HAVE_ROS = False
+
+from lidar_robot import protocol
+from lidar_robot.clock import SystemClock
+from lidar_robot.mock_mcu import MockMotorController
+from lidar_robot.transport import LoopbackTransport
+
+
+@unittest.skipUnless(HAVE_ROS, "Requires ROS 2 Jazzy and built robot_base_bridge")
+class PhysicalBaseWiringTests(unittest.TestCase):
+    def test_encoder_odom_tf_and_stop_share_the_same_motor_disabled_owner(self):
+        contents = (ROOT / "config/robot.toml").read_text()
+        contents = contents.replace("[drivetrain]", "[drivetrain]\nwheel_radius_m = 0.05\ntrack_width_m = 0.25")
+        contents = contents.replace("[encoders]", "[encoders]\nleft_sign = 1\nright_sign = 1")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        config = Path(temp.name) / "robot.toml"
+        config.write_text(contents)
+        rclpy.init(args=["--ros-args", "-p", f"config_path:={config}"])
+        self.addCleanup(rclpy.try_shutdown)
+        executor = SingleThreadedExecutor()
+        self.addCleanup(executor.shutdown)
+
+        mcu = MockMotorController(SystemClock(), caps=3)
+        link = LoopbackTransport(mcu)
+        serial_path = "robot_base_bridge.physical_base_node.SerialTransport"
+        with patch(serial_path, return_value=link):
+            base = PhysicalBase()
+        self.addCleanup(base.destroy_node)
+        self.addCleanup(base.shutdown_link)
+        client = Node("physical_base_test_client")
+        self.addCleanup(client.destroy_node)
+        executor.add_node(base)
+        executor.add_node(client)
+        data, odom, transforms = [], [], []
+        client.create_subscription(String, "/physical/encoders",
+                                   lambda msg: data.append(json.loads(msg.data)), 10)
+        client.create_subscription(Odometry, "/odom", odom.append, 10)
+        client.create_subscription(TFMessage, "/tf", lambda msg: transforms.extend(msg.transforms), 10)
+        service = client.create_client(Trigger, "/physical_base/stop")
+        self.assertTrue(service.wait_for_service(timeout_sec=5.0))
+        future = service.call_async(Trigger.Request())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not (data and odom and transforms and future.done()):
+            executor.spin_once(timeout_sec=0.1)
+        self.assertTrue(data and odom and transforms and future.done())
+        self.assertFalse(data[-1]["motion_enabled"])
+        self.assertEqual(data[-1]["encoder_snapshot"]["state"], "DISARMED")
+        self.assertEqual((odom[-1].header.frame_id, odom[-1].child_frame_id), ("odom", "base_link"))
+        self.assertTrue(any(t.header.frame_id == "odom" and t.child_frame_id == "base_link"
+                            for t in transforms))
+        self.assertTrue(future.result().success)
+        self.assertFalse({"ARM", "DRV"} & {protocol.decode(frame).cmd for frame in link.write_log})

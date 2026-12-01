@@ -2,7 +2,7 @@
 #
 # RULES
 #   * Anything not yet measured/verified is OMITTED (commented out), never guessed.
-#   * Tooling reports omitted values:  scripts/test.sh check-config firmware
+#   * The physical launch reports any missing values for the requested stage.
 #   * Hardware-dependent firmware/launch generation must refuse to run while the
 #     required scope is incomplete.
 #   * Values marked [DATASHEET] come from vendor documentation (not yet verified on
@@ -27,13 +27,20 @@ link_timeout_ms   = 500      # Arduino disarms if NO valid frame at all within t
 # wheel_radius_m        = ?   # measure on chassis
 # track_width_m         = ?   # wheel-centre to wheel-centre, measure on chassis
 # output_free_speed_rpm = ?   # from the actual gearmotor part number/datasheet at the supply voltage
+# left_motor_sign  = ?  # +/-1: physical forward command
+# right_motor_sign = ?
 open_loop_derate = 0.7       # [PROPOSED] fraction of free speed achievable under load; calibrate in Phase 2
 
 [encoders]
 present = "yes"
-counts_per_wheel_rev = 8400  # [DATASHEET] 64 quadrature counts × 131.25:1
+counts_per_wheel_rev = 8400  # [DATASHEET] 64 edges (4×) per motor rev × 131.25:1
+# left_sign  = ?  # +/-1: normalize raw counts so wheel-forward is positive
+# right_sign = ?
 
 [body]
+# Provisional description only: ≈0.305 m long and wide, ≈0.152 m high.
+# footprint = [[x, y], ...]  # measured convex outline about base_link in metres
+# footprint_padding_m = ?    # positive clearance margin beyond measured outline
 # footprint_radius_m = ?    # circumscribed radius of chassis about base_link, measure
 # length_m = ?
 # width_m  = ?
@@ -51,9 +58,9 @@ angular_increment_deg = 0.72    # [DATASHEET] at 10 Hz / 5 kHz sampling
 # mount_yaw_rad = ?             # verify scan zero direction vs. robot forward
 
 [serial]
-lidar_port   = "/dev/ttyUSB0"   # replace with udev by-id symlink in Phase 2
+lidar_port   = "/dev/ttyUSB0"   # prefer the C1 /dev/serial/by-id/ path on the Pi
 lidar_baud   = 460800           # sllidar_ros2 C1 launch default
-arduino_port = "/dev/ttyACM0"   # Uno R3 typically ttyACM0; clones (CH340) appear as ttyUSB*
+arduino_port = "/dev/ttyACM0"   # prefer the Uno /dev/serial/by-id/ path on the Pi
 arduino_baud = 115200
 
 [arduino_pins]
@@ -68,6 +75,6 @@ enc_right_a = 3
 enc_right_b = 12
 
 [power]
-# battery_chemistry  = "?"     # unknown: not stated in PDR
-# battery_nominal_v  = ?
+battery_chemistry = "LiFePO4"
+battery_nominal_v = 12.8  # motor battery; Pi uses a separate regulated 5 V supply
 # battery_capacity_ah = ?

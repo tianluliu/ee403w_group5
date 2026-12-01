@@ -27,7 +27,7 @@ from .kinematics import DriveCommand, Twist, twist_to_drive
 from .transport import Transport, TransportError
 
 _CAPS = re.compile(r"[0-9A-F]{2}")
-_REPLY_COMMANDS = ("ACK", "NAK", "HELLO", "STAT")
+_REPLY_COMMANDS = ("ACK", "NAK", "HELLO", "STAT", "ENC")
 
 
 class BridgeError(Exception):
@@ -99,6 +99,14 @@ class McuStatus:
     uptime_ms: int
 
 
+@dataclass(frozen=True)
+class EncoderSnapshot:
+    left_count: int
+    right_count: int
+    uptime_ms: int
+    state: str
+
+
 class MotorBridge:
     def __init__(
         self,
@@ -163,6 +171,8 @@ class MotorBridge:
         # Dry run of the drive pipeline: raises IncompleteHardwareConfig if any drivetrain value
         # is unknown, so an unconfigured robot is refused before a single byte is sent.
         twist_to_drive(self._cfg, Twist(0.0, 0.0))
+        if not self._transport.is_simulated:
+            self._cfg.require_complete("physical_drive")
         self._expect_ack(self._request("ARM"))
         if self.mcu_state != protocol.STATE_ARMED:
             raise ProtocolMismatch("MCU acknowledged ARM but does not report ARMED")
@@ -174,11 +184,17 @@ class MotorBridge:
             raise NotArmedError("MCU is not known to be ARMED; call arm() first")
         try:
             cmd = twist_to_drive(self._cfg, twist)   # ValueError / IncompleteHardwareConfig
+            if not self._transport.is_simulated:
+                self._cfg.require_complete("physical_drive")
         except ValueError:
             self.stop()
             raise
         try:
-            reply = self._request("DRV", cmd.left_permille, cmd.right_permille,
+            left, right = cmd.left_permille, cmd.right_permille
+            if not self._transport.is_simulated:
+                left *= self._cfg.drivetrain.left_motor_sign
+                right *= self._cfg.drivetrain.right_motor_sign
+            reply = self._request("DRV", left, right,
                                   self._cfg.limits.cmd_ttl_ms)
         except LinkError:
             self.stop()
@@ -207,9 +223,29 @@ class MotorBridge:
         except ValueError as exc:
             raise ProtocolMismatch(f"non-numeric STAT field: {reply.fields}") from exc
 
+    def read_encoders(self) -> EncoderSnapshot:
+        if self.info is None or not self.info.caps & protocol.CAP_ENCODER_SNAPSHOT:
+            raise ProtocolMismatch("MCU lacks ENC telemetry; flash the current Uno sketch")
+        reply = self._request("ENC")
+        if reply.cmd != "ENC" or len(reply.fields) != 5:
+            raise ProtocolMismatch(f"unexpected ENC reply: {reply}")
+        _, left, right, uptime, state = reply.fields
+        if not (re.fullmatch(r"-?[0-9]{1,10}", left)
+                and re.fullmatch(r"-?[0-9]{1,10}", right)
+                and re.fullmatch(r"[0-9]{1,10}", uptime)
+                and state in (protocol.STATE_DISARMED, protocol.STATE_ARMED)):
+            raise ProtocolMismatch(f"malformed ENC fields: {reply.fields}")
+        counts = (int(left), int(right))
+        if not all(-(1 << 31) <= count < (1 << 31) for count in counts) or int(uptime) >= 1 << 32:
+            raise ProtocolMismatch(f"out-of-range ENC fields: {reply.fields}")
+        self.mcu_state = state
+        return EncoderSnapshot(*counts, int(uptime), state)
+
     def close(self) -> None:
-        """Disarm (best effort) and release the transport."""
+        """Stop the physical base, disarm, and release the owned transport."""
         try:
+            if not self._transport.is_simulated:
+                self.stop()
             self.disarm()
         finally:
             self._transport.close()
@@ -257,7 +293,9 @@ class MotorBridge:
         while True:
             # Drain everything that is available before sleeping, so a transport that hands
             # out one byte per read() cannot make a good reply look late.
-            while True:
+            for index in range(256):
+                if index and deadline.expired():
+                    return None
                 chunk = self._transport.read()
                 if not chunk:
                     break

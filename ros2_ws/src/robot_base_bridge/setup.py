@@ -14,10 +14,11 @@ setup(
     zip_safe=True,
     maintainer="LiDAR Robot Team",
     maintainer_email="team@example.invalid",
-    description="Heartbeat node (Phase 1 skeleton).",
+    description="Heartbeat and physical base nodes.",
     license="TODO: team to choose a license",
     entry_points={
         "console_scripts": [
+            "physical_base_node = robot_base_bridge.physical_base_node:main",
             "heartbeat_node = robot_base_bridge.heartbeat_node:main",
         ],
     },

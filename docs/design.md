@@ -30,7 +30,7 @@ Responsibilities:
 | Arduino Uno | motor protocol, duty/TTL/link safety, MDD10A PWM/DIR, optional encoder reporting |
 | Development computer | editing, Git, documentation, remote Foxglove visualization, optional unit tests |
 
-Exact physical wiring, final dimensions, motor calibration, and physical odometry remain unresolved.
+Uno wiring is recorded in the real hardware config. Final dimensions, motor calibration, and physical odometry validation remain pending.
 
 ## 3. Current software stack
 
@@ -45,7 +45,7 @@ Exact physical wiring, final dimensions, motor calibration, and physical odometr
 | Exploration | custom frontier-based explorer | integrated/exercised in simulation |
 | Visualization | Foxglove bridge/client | used |
 | Physical odometry | pending hardware decision | not integrated |
-| Physical motor bridge | protocol, mock and Uno firmware exist; host serial transport pending | not integrated |
+| Physical motor bridge | shared protocol and MotorBridge, Uno firmware and pyserial transport | Pi validation pending |
 
 ## 4. Simulation architecture
 
@@ -179,9 +179,9 @@ Formal acceptance criteria remain unclaimed until `test_procedures.md` is execut
 
 ## 11. Current technical risks
 
-- physical odometry source unresolved
+- encoder odometry calibration and verification pending
 - exact motor part number and chassis geometry unresolved
-- Uno firmware bench verification and real serial transport pending
+- updated encoder firmware reflash and real serial ROS validation pending
 - physical power/wiring/kill-switch details need verification
 - exploration efficiency needs tuning
 - planar LiDAR cannot detect obstacles outside its scan plane

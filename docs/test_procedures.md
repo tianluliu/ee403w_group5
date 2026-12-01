@@ -113,3 +113,47 @@ For every formal run, record:
 - anomalies
 
 Generated logs/maps/bags should normally remain out of Git unless intentionally curated as small test artifacts.
+
+## Physical integration checks
+
+Run these in order using the [Pi runbook](RUNBOOK.md#physical-robot-bringup-on-the-pi).
+Record both the Uno firmware and host commit, measured values, and the
+observed behavior. The earlier team-reported USB and powered motor bench
+tests are initial evidence.
+
+1. **Uno and serial.** Verify both USB identities, HELLO v1 and caps `03`,
+   STAT with zero outputs, and acknowledged STOP/DISARM. With the wheels
+   secured at the powered bench stage, test the timeout by removing host
+   traffic while leaving the Uno powered and watching PWM or wheel output.
+   If removing USB also removes Uno power, record the reset/power-loss
+   result separately. For a link-only check, interrupt data while keeping
+   Uno power and observe disarm by the 500 ms watchdog. Restoring
+   communication must leave the drive inhibited until a new intentional
+   stationary boundary.
+2. **Raw encoders with motor power off.** Rotate left forward and backward
+   with the right wheel still, then repeat on the right. Log both raw
+   counts and identify wheel-forward polarity for each. Count several
+   marked turns and compare the magnitude with the 4× count convention.
+3. **Wheels-up motors.** Use the isolated bench controller with an operator
+   at the physical stop. At low duty test left only, right only, both
+   forward, both reverse, and opposite directions. Compare raw encoder
+   changes and normalized signs to wheel motion. Repeat STOP, DISARM,
+   command TTL, link timeout, and reset. Observe that the PWM inputs stay
+   safe through the reset window. Close the bench controller before ROS.
+4. **Odometry.** Load measured geometry and signs. Turn each wheel a known
+   number of turns, roll a measured straight distance, then perform a
+   measured rotation. Compare distance, yaw, and live wheel velocities.
+   Record effective radius and track-width corrections before reuse.
+5. **LiDAR and TF.** Check range, scan rate, scan frame, and forward
+   alignment. Use `view_frames`, TF topic publisher details, and `tf2_echo`
+   to confirm one owner per edge. SLAM Toolbox must provide
+   `map -> odom`, the physical base `odom -> base_link`, and the measured
+   static mount `base_link -> laser`.
+6. **Manual SLAM.** Manually roll the rover through a room with autonomous
+   control off. Inspect straight walls, duplicated walls and map-to-odom
+   stability. Record any transform failures or scan timestamp issues.
+7. **Navigation.** Validate the measured padded polygon, real scan
+   observation layers, and exclusive final velocity publisher with motors
+   disabled. Later use an open test area to verify low-speed navigation
+   and collision-stop behavior under controlled conditions. Keep the
+   frontier explorer in preview until those checks are complete.

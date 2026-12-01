@@ -17,10 +17,11 @@ from typing import List, Tuple, Union
 PROTO_VERSION = 1
 MAX_FRAME_BYTES = 64
 MAX_TTL_MS = 1000
-CAP_ENCODERS = 0x01          # capability bit reported in HELLO
+CAP_ENCODERS = 0x01          # encoder hardware present
+CAP_ENCODER_SNAPSHOT = 0x02  # optional ENC request supported
 
 # Host -> MCU commands
-HOST_COMMANDS = ("HELLO", "ARM", "DISARM", "DRV", "STOP", "PING", "STAT")
+HOST_COMMANDS = ("HELLO", "ARM", "DISARM", "DRV", "STOP", "PING", "STAT", "ENC")
 
 # NAK reason codes
 REASON_BAD_FRAME = "BAD_FRAME"

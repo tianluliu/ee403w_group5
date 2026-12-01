@@ -107,7 +107,7 @@ class BootAndDisarmedTests(unittest.TestCase):
         yes = dataclasses.replace(MOCK_CFG, encoders=dataclasses.replace(MOCK_CFG.encoders, present="yes"))
         hello = p.FrameAssembler().feed(
             MockMotorController.from_config(yes, FakeClock()).feed(p.encode("HELLO", 1)))
-        self.assertEqual(hello[0].fields[3], "01")
+        self.assertEqual(hello[0].fields[3], "03")
 
     def test_constructor_validation(self):
         clock = FakeClock()

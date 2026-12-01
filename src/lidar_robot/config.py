@@ -57,12 +57,16 @@ class Drivetrain:
     track_width_m: Optional[float] = None
     output_free_speed_rpm: Optional[float] = None
     open_loop_derate: float = 0.7
+    left_motor_sign: Optional[int] = None
+    right_motor_sign: Optional[int] = None
 
 
 @dataclass(frozen=True)
 class Encoders:
     present: str = "unknown"
     counts_per_wheel_rev: Optional[float] = None
+    left_sign: Optional[int] = None
+    right_sign: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,8 @@ class Body:
     footprint_radius_m: Optional[float] = None
     length_m: Optional[float] = None
     width_m: Optional[float] = None
+    footprint: Optional[Tuple[Tuple[float, float], ...]] = None
+    footprint_padding_m: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +171,8 @@ class RobotConfig:
             section, key = dotted.split(".")
             if getattr(getattr(self, section), key) is None:
                 missing.append(dotted)
+        if scope == "physical_odometry" and self.encoders.present != "yes":
+            missing.append("encoders.present (must be yes)")
         if scope in ("firmware", "odometry") and self.encoders.present == "unknown":
             missing.append("encoders.present (must be 'yes' or 'no', currently 'unknown')")
         if self.encoders.present == "yes" and scope in ("firmware", "odometry"):
@@ -200,6 +208,16 @@ _SCOPES: Dict[str, Tuple[str, ...]] = {
         "lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_z_m", "lidar.mount_yaw_rad",
     ),
     "odometry": ("drivetrain.wheel_radius_m", "drivetrain.track_width_m"),
+    "physical_odometry": (
+        "drivetrain.wheel_radius_m", "drivetrain.track_width_m",
+        "encoders.counts_per_wheel_rev", "encoders.left_sign", "encoders.right_sign",
+    ),
+    "physical_lidar": (
+        "lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_z_m", "lidar.mount_yaw_rad",
+    ),
+    "physical_navigation": ("body.footprint", "body.footprint_padding_m"),
+    "physical_drive": ("drivetrain.output_free_speed_rpm", "drivetrain.left_motor_sign",
+                       "drivetrain.right_motor_sign"),
     "firmware": (
         "arduino_pins.left_pwm", "arduino_pins.left_dir",
         "arduino_pins.right_pwm", "arduino_pins.right_dir",
@@ -236,6 +254,16 @@ def _coerce(section: str, key: str, value: Any, default: Any) -> Any:
         if not math.isfinite(value):
             raise ConfigError(f"{where}: must be finite")
         return float(value)
+    if kind is tuple:
+        if not isinstance(value, list) or len(value) < 3 or len(value) > 32:
+            raise ConfigError(f"{where}: expected 3–32 ordered [x, y] vertices")
+        vertices = []
+        for point in value:
+            if (not isinstance(point, list) or len(point) != 2
+                    or any(type(v) not in (float, int) or not math.isfinite(v) for v in point)):
+                raise ConfigError(f"{where}: each vertex needs two finite coordinates")
+            vertices.append(tuple(map(float, point)))
+        return tuple(vertices)
     if kind is str:
         if not isinstance(value, str):
             raise ConfigError(f"{where}: expected string, got {value!r}")
@@ -247,6 +275,9 @@ _OPTIONAL_KINDS: Dict[str, type] = {
     "drivetrain.wheel_radius_m": float, "drivetrain.track_width_m": float,
     "drivetrain.output_free_speed_rpm": float,
     "encoders.counts_per_wheel_rev": float,
+    "encoders.left_sign": int, "encoders.right_sign": int,
+    "drivetrain.left_motor_sign": int, "drivetrain.right_motor_sign": int,
+    "body.footprint": tuple, "body.footprint_padding_m": float,
     "body.footprint_radius_m": float, "body.length_m": float, "body.width_m": float,
     "lidar.mount_x_m": float, "lidar.mount_y_m": float, "lidar.mount_z_m": float,
     "lidar.mount_yaw_rad": float,
@@ -326,6 +357,17 @@ def validate(cfg: RobotConfig) -> None:
     for name in ("footprint_radius_m", "length_m", "width_m"):
         _positive(f"body.{name}", getattr(cfg.body, name))
 
+    for section, key in (
+        ("encoders", "left_sign"), ("encoders", "right_sign"),
+        ("drivetrain", "left_motor_sign"), ("drivetrain", "right_motor_sign"),
+    ):
+        sign = getattr(getattr(cfg, section), key)
+        if sign is not None and sign not in (-1, 1):
+            raise ConfigError(f"{section}.{key} must be -1 or 1")
+    _positive("body.footprint_padding_m", cfg.body.footprint_padding_m)
+    if cfg.body.footprint is not None:
+        _validate_footprint(cfg.body.footprint)
+
     ld = cfg.lidar
     if not 0 < ld.range_min_m < ld.range_max_m:
         raise ConfigError("lidar range must satisfy 0 < range_min_m < range_max_m")
@@ -345,3 +387,16 @@ def validate(cfg: RobotConfig) -> None:
     used = [getattr(pins, f.name) for f in fields(ArduinoPins) if getattr(pins, f.name) is not None]
     if len(used) != len(set(used)):
         raise ConfigError("arduino_pins: the same pin is assigned twice")
+
+
+def _validate_footprint(vertices: Tuple[Tuple[float, float], ...]) -> None:
+    # A convex, ordered outline keeps a conservative envelope of protrusions.
+    winding = set()
+    for i, (ax, ay) in enumerate(vertices):
+        j = (i + 1) % len(vertices)
+        bx, by = vertices[j]
+        for x, y in [(0.0, 0.0)] + [p for k, p in enumerate(vertices) if k not in (i, j)]:
+            cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+            winding.add(1 if cross > 0 else -1 if cross < 0 else 0)
+    if winding not in ({1}, {-1}):
+        raise ConfigError("body.footprint must be an ordered convex polygon enclosing base_link")

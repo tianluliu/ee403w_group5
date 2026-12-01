@@ -26,7 +26,11 @@ Implemented and exercised on the Raspberry Pi:
 - Foxglove visualization
 - 334 passing unit tests at the documented software baseline
 
-Protocol-v1 Uno firmware and the supplied pin map are in the repository. Physical drivetrain bring-up, real serial transport, calibrated drive and geometry values, physical odometry, and hardware acceptance remain pending. See the [macOS firmware runbook](docs/RUNBOOK.md#arduino-uno-firmware-on-macos).
+The team reports a successful Uno watchdog and motor bench test. The physical
+ROS branch adds USB serial, encoder odometry, live C1 input, and staged
+hardware, SLAM, navigation, and exploration-preview launches. Motors default
+to disabled. Start with the [Pi physical bringup](docs/RUNBOOK.md#physical-robot-bringup-on-the-pi).
+Geometry calibration and the physical ROS checks are pending.
 
 See [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md) for exact implementation status.
 
@@ -175,11 +179,10 @@ Software:
 3. compare tuning against objective metrics
 
 Physical integration:
-1. verify the Uno and MDD10A on the bench
-2. implement real serial transport
-3. establish physical odometry
-4. calibrate geometry and drive constants
-5. integrate and validate the physical robot safely
+1. reflash the Uno with encoder telemetry and check raw encoder data and LiDAR
+2. measure and enter geometry, mount and polarity
+3. validate encoder odometry, TF and manual SLAM in order
+4. validate physical Nav2 before planning an autonomous run
 
 ## Demo-only experiments
 

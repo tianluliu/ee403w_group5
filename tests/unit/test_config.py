@@ -47,8 +47,8 @@ class RepoConfigFileTests(unittest.TestCase):
             self.assertIsNone(getattr(c.body, name), name)
         for name in ("mount_x_m", "mount_y_m", "mount_z_m", "mount_yaw_rad"):
             self.assertIsNone(getattr(c.lidar, name), name)
-        for f in dataclasses.fields(c.power):
-            self.assertIsNone(getattr(c.power, f.name), f.name)
+        self.assertIsNone(c.power.battery_capacity_ah)
+        self.assertEqual((c.power.battery_chemistry, c.power.battery_nominal_v), ("LiFePO4", 12.8))
 
     def test_real_config_has_confirmed_uno_wiring(self):
         c = load_config(REAL)

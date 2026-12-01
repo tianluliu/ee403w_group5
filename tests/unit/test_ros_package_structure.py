@@ -28,6 +28,9 @@ ALLOWED_THIRD_PARTY = {
     "rclpy",
     "rcl_interfaces",
     "std_msgs",
+    "std_srvs",
+    "diagnostic_msgs",
+    "nav2_common",
     "sensor_msgs",
     "geometry_msgs",
     "nav_msgs",
@@ -175,6 +178,7 @@ class PackageMetadataTests(unittest.TestCase):
     def test_setup_py_name_matches_and_entry_points_resolve(self):
         expected = {
             "robot_base_bridge": {
+                "physical_base_node": ("robot_base_bridge.physical_base_node", "main"),
                 "heartbeat_node": (
                     "robot_base_bridge.heartbeat_node",
                     "main",
@@ -302,6 +306,10 @@ class PackageMetadataTests(unittest.TestCase):
             [
                 "heartbeat.launch.py",
                 "mock.launch.py",
+                "physical_explore.launch.py",
+                "physical_hardware.launch.py",
+                "physical_nav.launch.py",
+                "physical_slam.launch.py",
                 "sim.launch.py",
                 "sim_nav.launch.py",
                 "sim_slam.launch.py",
@@ -391,10 +399,9 @@ class SafetyBoundaryTests(unittest.TestCase):
                                 or mod in LOCAL
                             )
 
-    def test_no_real_motor_command_or_serial_path_exists_elsewhere_in_ros_tree(self):
-        # mock_robot_node.py is intentionally the simulation-only motor path.
-        # All other ROS nodes must remain unable to command motors or open
-        # hardware serial paths.
+    def test_motor_command_ownership_is_limited_to_the_base_nodes(self):
+        # Simulation and physical base each have one motor owner. The
+        # physical launch helper routes topics and configures the LiDAR.
 
         forbidden = (
             "cmd_vel",
@@ -411,7 +418,11 @@ class SafetyBoundaryTests(unittest.TestCase):
 
         for pkg in PACKAGES:
             for path in py_files(pkg):
-                if path.name == "mock_robot_node.py":
+                relative = path.relative_to(WS_SRC).as_posix()
+                if relative in {
+                    "robot_mock/robot_mock/mock_robot_node.py",
+                    "robot_base_bridge/robot_base_bridge/physical_base_node.py",
+                }:
                     continue
 
                 tokens = code_tokens(path)
@@ -423,6 +434,8 @@ class SafetyBoundaryTests(unittest.TestCase):
                     )
 
                 for word in forbidden:
+                    if relative == "robot_bringup/robot_bringup/physical.py" and word in {"serial", "cmd_vel"}:
+                        continue
                     with self.subTest(
                         file=path.name,
                         word=word,

@@ -64,9 +64,12 @@ class UnoFirmwareTests(unittest.TestCase):
             (762, encode("PING", 19, "x" * 51)),
             (763, encode("PING", 20).replace(b"\n", b"\r\n")),
             (764, b"$unfinished" + encode("BOGUS", 65535)),
+            (765, encode("ENC", 21) + encode("ENC", 22)),
+            (766, encode("ENC", 23, "unexpected")),
         ]
         clock = FakeClock()
-        mock = MockMotorController(clock, caps=1, fw_id="uno-1.0", max_duty_permille=500)
+        mock = MockMotorController(clock, caps=3, fw_id="uno-1.1", max_duty_permille=500)
+        mock.encoder_counts = (4, -4)  # injected phase sequence in the C++ harness
         rows = self.run_sketch([(now, 7, data) for now, data in cases])
         self.assertEqual(len(rows), len(cases))
         previous = 0

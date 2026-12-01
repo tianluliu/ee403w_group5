@@ -1,7 +1,6 @@
 """Byte transports between the Pi-side bridge and the Arduino.
 
-Only the interface and an in-memory loopback to the mock MCU exist. There is deliberately NO
-serial-port implementation yet: opening a real port is a Phase 2 task that needs approval.
+The physical serial transport and loopback both deliver raw bytes to MotorBridge.
 
 ``LoopbackTransport`` carries fault-injection switches so failure handling can be tested
 without hardware: disconnects, dropped requests, dropped/corrupted replies, line noise and
@@ -12,6 +11,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from typing import List, Optional
+
+from .clock import Clock, SystemClock
 
 
 class TransportError(Exception):
@@ -35,6 +36,67 @@ class Transport(ABC):
     @abstractmethod
     def close(self) -> None:
         """Release the channel. Must be safe to call more than once."""
+
+
+class SerialTransport(Transport):
+    """One exclusive 115200 8N1 session. The owner closes through MotorBridge."""
+
+    def __init__(self, device: str, *, baud: int = 115200, clock: Clock | None = None,
+                 serial_factory=None) -> None:
+        if not device or baud != 115200:
+            raise ValueError("Uno serial requires a device path and 115200 baud")
+        if serial_factory is None:
+            try:
+                from serial import Serial
+            except ImportError as exc:
+                raise TransportError("install python3-serial on the Pi") from exc
+            serial_factory = Serial
+        self._port = None
+        try:
+            self._port = serial_factory(
+                port=device, baudrate=baud, bytesize=8, parity="N", stopbits=1,
+                timeout=0, write_timeout=0.05, exclusive=True,
+            )
+            # Opening the Uno's USB serial often resets it via DTR.
+            (clock or SystemClock()).sleep_ms(2000)
+            self._port.reset_input_buffer()
+        except BaseException as exc:
+            self.close()
+            if isinstance(exc, (OSError, ValueError)):
+                raise TransportError(f"opening {device}: {exc}") from exc
+            raise
+
+    @property
+    def is_simulated(self) -> bool:
+        return False
+
+    def _open_port(self):
+        if self._port is None:
+            raise TransportError("serial transport is closed")
+        return self._port
+
+    def write(self, data: bytes) -> None:
+        port = self._open_port()
+        try:
+            if port.write(data) != len(data):
+                raise TransportError("incomplete serial write")
+        except OSError as exc:
+            raise TransportError(f"serial write: {exc}") from exc
+
+    def read(self) -> bytes:
+        port = self._open_port()
+        try:
+            return port.read(min(256, port.in_waiting))
+        except OSError as exc:
+            raise TransportError(f"serial read: {exc}") from exc
+
+    def close(self) -> None:
+        port, self._port = self._port, None
+        if port is not None:
+            try:
+                port.close()
+            except OSError:
+                pass
 
 
 class LoopbackTransport(Transport):
