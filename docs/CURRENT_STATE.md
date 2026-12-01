@@ -17,7 +17,7 @@ dynamic robot simulation
  -> autonomous NavigateToPose goals
 ```
 
-The physical drivetrain is not yet integrated.
+The Uno sketch implements protocol v1, MDD10A PWM/DIR output, and local quadrature counts. The supplied wiring is recorded in the real configuration with motor enable set to false. Upload and physical bench verification remain pending.
 
 ## Exercised on Raspberry Pi
 
@@ -135,7 +135,7 @@ Then tune exploration and compare against the baseline.
 
 1. confirm exact motors and encoder availability
 2. choose physical odometry source
-3. implement Arduino firmware
+3. build and bench-check the Arduino firmware
 4. implement real serial transport
 5. calibrate geometry and drivetrain
 6. wheels-up safety test
@@ -236,3 +236,16 @@ Replay harness local verification: `./scripts/test.sh all` passed 365 unit tests
 9 ROS integration tests skipped (ROS unavailable on Mac), including mixed-TF CDR
 and MCAP preparation checks. Python compilation and `git diff --check` passed.
 No replay trial has been performed locally.
+
+## Uno firmware verification
+
+On macOS, `./scripts/test.sh all` passed 368 unit tests, including the Uno
+sketch with mocked pins and UART. Nine ROS integration tests skipped because
+the ROS environment was unavailable. `git diff --check` passed. Arduino CLI
+compiled for `arduino:avr:uno` with Arduino AVR Boards 1.8.8 and native AVR GCC
+14.4.0, using 6,546 bytes of flash and 566 bytes of static SRAM.
+
+The [runbook](RUNBOOK.md#arduino-uno-firmware-on-macos) has the build, upload,
+and USB smoke checks. Firmware upload, reset-level PWM checks, wheels-up
+direction and watchdog tests, and encoder polarity verification remain pending.
+The encoder telemetry extension is proposed in [interfaces](interfaces.md#63-replies).

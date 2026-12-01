@@ -45,7 +45,7 @@ Exact physical wiring, final dimensions, motor calibration, and physical odometr
 | Exploration | custom frontier-based explorer | integrated/exercised in simulation |
 | Visualization | Foxglove bridge/client | used |
 | Physical odometry | pending hardware decision | not integrated |
-| Physical motor bridge | protocol/model exists; firmware/real transport pending | not integrated |
+| Physical motor bridge | protocol, mock and Uno firmware exist; host serial transport pending | not integrated |
 
 ## 4. Simulation architecture
 
@@ -117,7 +117,7 @@ Implemented safety behavior in the core/mock path:
 - stale simulated commands stop motion
 - no silent re-arm after watchdog failure during the same simulated motion session
 
-Physical firmware must reproduce the serial/watchdog semantics in `interfaces.md`.
+The Uno sketch implements the serial/watchdog semantics in `interfaces.md`. Physical tests of these outputs are pending.
 
 A physical kill switch/fuse remains a hardware requirement/open item.
 
@@ -180,8 +180,8 @@ Formal acceptance criteria remain unclaimed until `test_procedures.md` is execut
 ## 11. Current technical risks
 
 - physical odometry source unresolved
-- exact motor/encoder details and chassis geometry unresolved
-- Arduino firmware and real serial transport missing
+- exact motor part number and chassis geometry unresolved
+- Uno firmware bench verification and real serial transport pending
 - physical power/wiring/kill-switch details need verification
 - exploration efficiency needs tuning
 - planar LiDAR cannot detect obstacles outside its scan plane

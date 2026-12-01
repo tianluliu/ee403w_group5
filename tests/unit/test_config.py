@@ -47,11 +47,18 @@ class RepoConfigFileTests(unittest.TestCase):
             self.assertIsNone(getattr(c.body, name), name)
         for name in ("mount_x_m", "mount_y_m", "mount_z_m", "mount_yaw_rad"):
             self.assertIsNone(getattr(c.lidar, name), name)
-        for f in dataclasses.fields(c.arduino_pins):
-            self.assertIsNone(getattr(c.arduino_pins, f.name), f.name)
         for f in dataclasses.fields(c.power):
             self.assertIsNone(getattr(c.power, f.name), f.name)
-        self.assertEqual(c.encoders.present, "unknown")  # not assumed either way
+
+    def test_real_config_has_confirmed_uno_wiring(self):
+        c = load_config(REAL)
+        self.assertEqual(c.arduino_pins, cfgmod.ArduinoPins(
+            left_pwm=5, left_dir=4, right_pwm=6, right_dir=7,
+            enc_left_a=2, enc_left_b=8, enc_right_a=3, enc_right_b=12,
+        ))
+        self.assertEqual(c.encoders.present, "yes")
+        self.assertEqual(c.encoders.counts_per_wheel_rev, 8400)
+        c.require_complete("firmware")
 
     def test_real_config_keeps_pdr_and_datasheet_values(self):
         c = load_config(REAL)
@@ -65,6 +72,8 @@ class IncompleteConfigReportingTests(unittest.TestCase):
 
     def test_every_scope_reports_missing_values(self):
         for scope in ALL_SCOPES:
+            if scope == "firmware":
+                continue
             with self.subTest(scope=scope):
                 self.assertTrue(self.real.missing(scope))
                 with self.assertRaises(IncompleteHardwareConfig) as ctx:
@@ -73,10 +82,6 @@ class IncompleteConfigReportingTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.missing, self.real.missing(scope))
 
     def test_missing_names_are_reported_not_guessed(self):
-        m = self.real.missing("firmware")
-        for pin in ("left_pwm", "left_dir", "right_pwm", "right_dir"):
-            self.assertIn(f"arduino_pins.{pin}", m)
-        self.assertTrue(any(x.startswith("encoders.present") for x in m))
         self.assertIn("drivetrain.wheel_radius_m", self.real.missing("odometry"))
         self.assertIn("body.footprint_radius_m", self.real.missing("navigation"))
         self.assertIn("lidar.mount_yaw_rad", self.real.missing("sim"))
@@ -143,7 +148,7 @@ class MockIsolationTests(unittest.TestCase):
 
     def test_mock_values_do_not_leak_into_real_config(self):
         real, mock = load_config(REAL), load_config(MOCK)
-        for section in ("drivetrain", "body", "arduino_pins", "power"):
+        for section in ("drivetrain", "body", "power"):
             for f in dataclasses.fields(getattr(real, section)):
                 r, m = getattr(getattr(real, section), f.name), getattr(getattr(mock, section), f.name)
                 if m is not None and r is not None and f.name != "open_loop_derate":

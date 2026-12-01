@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the test suites. Works on macOS and on the Pi; needs only python3 (3.11+).
+# Run the test suites. Works on macOS and on the Pi; needs Python 3.11+. The Uno sketch test also needs a host C++ compiler.
 set -euo pipefail
 # shellcheck source=scripts/_common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
@@ -8,7 +8,8 @@ usage() {
   cat <<'EOF'
 Usage: scripts/test.sh [unit|ros|all] [-v]
 
-  unit   platform-independent tests in tests/unit (stdlib only). Default.
+  unit   platform-independent tests in tests/unit. Default.
+         Uno sketch tests are skipped if c++ is unavailable.
   ros    ROS 2 integration tests in tests/ros2_integration. Needs a sourced ROS 2 Jazzy
          workspace. Without rclpy every test is SKIPPED; a skip is NOT a pass, and these
          tests are UNVERIFIED until they have run green on a ROS 2 machine.

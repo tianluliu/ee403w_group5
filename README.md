@@ -26,7 +26,7 @@ Implemented and exercised on the Raspberry Pi:
 - Foxglove visualization
 - 334 passing unit tests at the documented software baseline
 
-The physical drivetrain is **not yet integrated**. Arduino firmware, real serial transport, calibrated drive/geometry values, physical odometry, and final hardware acceptance testing remain.
+Protocol-v1 Uno firmware and the supplied pin map are in the repository. Physical drivetrain bring-up, real serial transport, calibrated drive and geometry values, physical odometry, and hardware acceptance remain pending. See the [macOS firmware runbook](docs/RUNBOOK.md#arduino-uno-firmware-on-macos).
 
 See [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md) for exact implementation status.
 
@@ -175,12 +175,11 @@ Software:
 3. compare tuning against objective metrics
 
 Physical integration:
-1. confirm exact drivetrain/encoder details
-2. establish physical odometry
-3. implement Arduino firmware
-4. implement real serial transport
-5. calibrate geometry and drive constants
-6. integrate and validate the physical robot safely
+1. verify the Uno and MDD10A on the bench
+2. implement real serial transport
+3. establish physical odometry
+4. calibrate geometry and drive constants
+5. integrate and validate the physical robot safely
 
 ## Demo-only experiments
 

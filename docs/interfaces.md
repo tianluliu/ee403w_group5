@@ -107,7 +107,7 @@ Framing and mock behavior are implemented in:
 - `src/lidar_robot/mock_mcu.py`
 - `src/lidar_robot/bridge.py`
 
-Real Arduino firmware and a real serial `Transport` are not implemented yet. The mock is the executable reference.
+The [Uno sketch](../firmware/rover_uno/rover_uno.ino) implements the same protocol. The mock is the executable reference. A real host serial `Transport` is pending.
 
 ### 6.1 Framing
 
@@ -147,7 +147,19 @@ $<CMD>,<field>,<field>,...*<HH>\n
 
 NAK reasons: `BAD_FRAME`, `BAD_ARGS`, `UNKNOWN_CMD`, `NOT_ARMED`, `RANGE`, `TTL`.
 
-Capability bit `0x01` indicates encoders.
+Capability bit `0x01` indicates encoders. The Uno advertises it and counts
+both channels of both encoders on rising and falling edges. Its internal
+32-bit counters wrap modulo 2³² and track raw electrical direction. The v1
+`STAT` reply carries duty and watchdog state. The wire interface has no
+encoder count fields.
+
+Proposed telemetry extension for review: reserve a separate HELLO capability
+bit, for example `0x02`, for the optional `ENC,seq` request. Reply with
+`ENC,seq,left_count,right_count,sample_uptime_ms`. Capture both counters
+and sample time as one snapshot and report each count as an unsigned decimal
+32-bit value. The host can compute signed increments across rollover.
+Unextended v1 devices continue returning `UNKNOWN_CMD` for `ENC`.
+The existing HELLO, STAT and other command formats are preserved.
 
 ### 6.4 Safety behavior required of physical firmware
 
@@ -159,6 +171,10 @@ Capability bit `0x01` indicates encoders.
 6. rejected `DRV` while ARMED -> outputs zero
 7. corrupt/unknown input never creates motion
 8. MCU independently enforces duty cap
+
+The Uno applies a 500‰ duty cap and runs the link watchdog at 500 ms.
+Nonnegative commands use DIR LOW and negative commands use DIR HIGH.
+Physical forward polarity for each wheel requires a bench check.
 
 Current mock/default timing:
 - command period 100 ms

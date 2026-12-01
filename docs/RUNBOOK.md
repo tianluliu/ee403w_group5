@@ -155,3 +155,81 @@ Follow `SIM_DIAGNOSTICS.md` for exact Pi build/run/copy-back commands. Enable
 `sim_nav.launch.py control_diagnostics:=true`; record `/sim/control_diagnostics`
 with `/cmd_vel`, `/collision_monitor_state`, `/map` and the existing TF/sensor/
 plan/rosout topics. The default launch keeps these diagnostics disabled.
+
+## Arduino Uno firmware on macOS
+
+Open [rover_uno.ino](../firmware/rover_uno/rover_uno.ino). Keep the MDD10A
+motor supply disconnected for the first upload and USB checks. The Uno can
+reset when USB serial opens. Verify that the driver PWM inputs stay low
+during reset and the bootloader window before applying motor power. During
+that window the Uno GPIO pins are high impedance.
+
+### Arduino CLI
+
+From the repository root, install the CLI and AVR board package, compile for
+the Uno, then identify the port that appears when the board is connected.
+
+```bash
+brew install arduino-cli
+arduino-cli core update-index
+arduino-cli core install arduino:avr@1.8.8
+arduino-cli compile --fqbn arduino:avr:uno --warnings all firmware/rover_uno
+arduino-cli board list
+```
+
+Replace the example port with the one listed for your board. Quit any serial
+monitor using that port before upload.
+
+```bash
+arduino-cli upload --fqbn arduino:avr:uno --port /dev/cu.usbmodem1201 firmware/rover_uno
+```
+
+Arduino AVR Boards 1.8.8 bundles Intel macOS compiler and upload binaries.
+On Apple silicon, a `bad CPU type in executable` error means those binaries
+require an Intel-compatible toolchain environment. See
+[Apple’s Rosetta instructions](https://support.apple.com/en-us/102527) for
+macOS releases that support it.
+
+On Apple silicon without Rosetta, use native Homebrew tools with the same AVR
+board package. The empty `compiler.path` setting lets Arduino CLI find both
+AVR GCC and binutils on the supplied PATH.
+
+```bash
+brew install osx-cross/avr/avr-gcc@14
+brew install avrdude
+rover_build_dir="$(mktemp -d)"
+PATH="$(brew --prefix avr-gcc@14)/bin:$(brew --prefix avr-binutils)/bin:$PATH" \
+  arduino-cli compile --fqbn arduino:avr:uno --warnings all \
+    --build-property compiler.path= --output-dir "$rover_build_dir" firmware/rover_uno
+avrdude -p m328p -c arduino -P /dev/cu.usbmodem1201 -b 115200 -D \
+  -U "flash:w:$rover_build_dir/rover_uno.ino.hex:i"
+```
+
+### Arduino IDE
+
+1. Install **Arduino AVR Boards** in Boards Manager.
+2. Open `firmware/rover_uno/rover_uno.ino`.
+3. Select **Tools → Board → Arduino AVR Boards → Arduino Uno** and the USB
+   port under **Tools → Port**.
+4. Use **Verify**, then **Upload**.
+
+### USB-only smoke check
+
+Open a 115200 baud serial monitor with newline enabled, allow the board to
+finish resetting, then send the frames below. HELLO reports capability
+`01` and DISARMED. STAT reports DISARMED, both duties and TTL at zero, and
+fault NONE immediately after reset.
+
+```text
+$HELLO,1*5F
+$STAT,2*0C
+```
+
+The sketch counts both quadrature encoders locally. The Pololu 37D 131:1
+gearing is nominally 131.25:1, giving 8,400 counts per gearbox output
+revolution with all four edges counted. Verify polarity and counts on the
+bench before configuring odometry. [Pololu motor specifications](https://www.pololu.com/product/4756/specs)
+
+Keep `safety.motors_enabled = false` throughout this integration. The next
+hardware check is a wheels-up bench test of direction, duty, TTL, link loss,
+and explicit re-arming while observing PWM.

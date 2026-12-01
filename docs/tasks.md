@@ -65,14 +65,16 @@ After baseline metrics exist:
 ## Physical drivetrain integration
 
 - [ ] confirm exact motor part number
-- [ ] confirm whether encoders exist
+- [x] confirm whether encoders exist
 - [ ] measure wheel radius, track width, body footprint, and LiDAR mount
 - [ ] confirm battery/regulator/Uno power arrangement
 - [ ] confirm MDD10A PWM/DIR wiring and common ground
 - [ ] confirm hardware fuse/kill switch
 - [ ] choose physical odometry source
 - [ ] fill `config/robot.toml` with measured values
-- [ ] implement Arduino protocol-v1 firmware
+- [x] implement Arduino protocol-v1 firmware
+- [ ] verify Uno PWM and direction on the bench across USB reset and watchdog expiry
+- [ ] review optional encoder telemetry extension
 - [ ] implement real serial `Transport`
 - [ ] implement/connect the physical `/cmd_vel` bridge
 - [ ] wheels-up watchdog/stop test

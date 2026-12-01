@@ -30,8 +30,8 @@ link_timeout_ms   = 500      # Arduino disarms if NO valid frame at all within t
 open_loop_derate = 0.7       # [PROPOSED] fraction of free speed achievable under load; calibrate in Phase 2
 
 [encoders]
-present = "unknown"         # "unknown" | "yes" | "no"  -- MUST be verified on the physical motors
-# counts_per_wheel_rev = ?  # only if present = "yes"
+present = "yes"
+counts_per_wheel_rev = 8400  # [DATASHEET] 64 quadrature counts × 131.25:1
 
 [body]
 # footprint_radius_m = ?    # circumscribed radius of chassis about base_link, measure
@@ -57,17 +57,15 @@ arduino_port = "/dev/ttyACM0"   # Uno R3 typically ttyACM0; clones (CH340) appea
 arduino_baud = 115200
 
 [arduino_pins]
-# Pin map for Cytron MDD10A (PWM + DIR per channel). Fill in from the physical wiring.
-# PWM pins must be one of Uno's PWM-capable pins: 3, 5, 6, 9, 10, 11. D0/D1 are reserved (USB serial).
-# left_pwm  = ?
-# left_dir  = ?
-# right_pwm = ?
-# right_dir = ?
-# Encoder pins only if encoders.present = "yes":
-# enc_left_a = ?
-# enc_left_b = ?
-# enc_right_a = ?
-# enc_right_b = ?
+# Uno D0/D1 are reserved for USB serial.
+left_pwm = 5
+left_dir = 4
+right_pwm = 6
+right_dir = 7
+enc_left_a = 2
+enc_left_b = 8
+enc_right_a = 3
+enc_right_b = 12
 
 [power]
 # battery_chemistry  = "?"     # unknown: not stated in PDR
