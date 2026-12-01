@@ -323,7 +323,7 @@ Use metres and radians.
 
 | Measure | Method | `config/robot.toml` field |
 |---|---|---|
-| Overall length and width | Measure the furthest outer front/rear and left/right extremities, including protrusions. The roughly 0.305 × 0.305 m chassis dimensions are descriptive. | `body.length_m`, `body.width_m` |
+| Overall length and width | Measure the furthest outer front/rear and left/right extremities, including protrusions. The square chassis plate is roughly 0.31 m long. Measure across the outside of both tires since the wheels protrude past the plate. | `body.length_m`, `body.width_m` |
 | Outer footprint and clearance | Project wheels, mounts, wiring, and other protrusions onto the floor. Measure vertices relative to the datum and enter the ordered convex outer envelope as a TOML array of `[x, y]` points. Choose a small positive padding from clearance and measurement uncertainty. | `body.footprint`, `body.footprint_padding_m` |
 | Wheel diameter/radius | Measure the loaded rolling circumference over several marked turns on a flat surface and divide by 2π. Compare both wheels and check the result against a straight roll. | `drivetrain.wheel_radius_m` |
 | Track width | Measure center of left tread to center of right tread across the drive axle. Refine against a measured in-place turn using `(right distance − left distance) / yaw change`. | `drivetrain.track_width_m` |
@@ -343,30 +343,49 @@ wheel drive. Verify the exact installed SKU and wheel count on the bench.
 
 ### Calibrated hardware, odometry and TF
 
-Stop the raw probe before starting the calibrated graph. Keep motor power
-disconnected for hand-rotation checks. An incomplete hardware launch
-reports required geometry, mount, and encoder polarity values.
+The initial calibration in `config/robot.toml` uses a 0.045 m radius
+from two measured 90 mm wheel diameters and a 0.3488 m wheel-center track.
+Three forward turns changed the left count from 415 to 25,461
+(+25,046, about 8,348.7 per turn) and the right from −6,551 to −31,842
+(−25,291, about 8,430.3 per turn). These hand measurements support retaining
+8,400 counts per turn with 4× quadrature. The host applies encoder signs
++1 on the left and −1 on the right. The preliminary LiDAR transform is
+x = 0 m, y = 0 m, z = 0.127 m, yaw = 0 rad. The scan axis is approximately
+over the axle midpoint and aligned forward.
+
+Keep motor power disconnected and stop the raw probe. The existing
+`uno-1.1` firmware supports this stage. Use the Pi terminal setup above
+and start the calibrated hardware launch.
 
 ```bash
-ros2 launch robot_bringup physical_hardware.launch.py
+ros2 launch robot_bringup physical_hardware.launch.py enable_motion:=false
 ```
+
+Run these inspection commands individually in other sourced terminals.
 
 ```bash
 ros2 topic echo /physical/encoders
-ros2 topic echo /odom --once
-ros2 topic hz /odom
+ros2 topic echo /odom
 ros2 run tf2_ros tf2_echo odom base_link
 ros2 run tf2_ros tf2_echo base_link laser
 ros2 run tf2_tools view_frames
-ros2 topic info /tf --verbose
-ros2 topic info /tf_static --verbose
 ```
 
-Check wheel distances against known turns. Roll forward to confirm positive
-x, and turn counterclockwise to confirm positive yaw. Compare straight
-distance and a measured rotation before accepting odometry. In hardware
-mode `physical_base` owns `odom -> base_link` and `physical_laser_mount`
-owns `base_link -> laser`. Add SLAM to get `map -> odom`.
+Check that `base_link -> laser` has the provisional translation above and
+zero rotation. Mark the rover's initial position and roll it straight
+forward over a measured distance. During the roll, both normalized wheel
+deltas and velocities should be positive even though the right raw count
+decreases. From the initial pose, odometry x should increase by roughly the
+measured distance. One full wheel turn represents about 0.283 m. Turn the
+rover counterclockwise as viewed from above and check for positive yaw
+change, then compare against the measured turn angle. Diagnostics report
+the latest sampled deltas, so watch them while the wheels are turning.
+
+The hardware launch owns `odom -> base_link` and publishes
+`base_link -> laser` through the static mount. The final Nav2 footprint
+and padding are unset. Measure the complete outer outline, including
+tire-to-tire width, before starting physical navigation. The 0.3488 m
+track already exceeds the approximate plate width.
 
 Repeat the independent wheels-up safety sequence from
 [physical test procedures](test_procedures.md#physical-integration-checks)
@@ -393,7 +412,7 @@ For the first map, leave motor power off and manually roll the rover.
 Stop the previous launch before moving to each stage.
 
 ```bash
-ros2 launch robot_bringup physical_slam.launch.py
+ros2 launch robot_bringup physical_slam.launch.py enable_motion:=false
 ```
 
 ```bash

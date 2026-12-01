@@ -171,9 +171,9 @@ class MockLidarScanTests(unittest.TestCase):
 
 
 class MockLidarHardwareIsolationTests(unittest.TestCase):
-    def test_real_config_lacks_mount_values_so_the_simulator_refuses_it(self):
+    def test_unconfigured_mount_is_refused(self):
         with self.assertRaises(IncompleteHardwareConfig) as ctx:
-            MockLidar(REAL.lidar, ROOM)
+            MockLidar(type(REAL.lidar)(), ROOM)
         self.assertEqual(sorted(ctx.exception.missing),
                          ["lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_yaw_rad"])
 

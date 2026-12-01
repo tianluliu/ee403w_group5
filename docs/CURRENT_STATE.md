@@ -21,8 +21,8 @@ The team reports successful USB-only watchdog testing and powered bench tests
 with each motor individually and both motors turning in opposite directions
 on firmware from `1711091`. The physical integration branch adds firmware
 `uno-1.1` with atomic encoder snapshots, exclusive USB serial, encoder
-odometry, and physical launch stages. Motor enable remains false. Reflash and
-physical ROS validation are pending.
+odometry, and physical launch stages. Motor enable remains false. The team has verified raw encoder counts on
+`uno-1.1`. Calibrated ROS odometry and SLAM validation are pending.
 
 ## Exercised on Raspberry Pi
 
@@ -137,12 +137,16 @@ Then tune exploration and compare against the baseline.
 
 ## Physical integration priority
 
-1. Reflash the Uno and run the motor-disabled raw encoder and C1 probe.
-2. Measure drivetrain geometry, encoder/motor polarity, and LiDAR mount.
-3. Verify encoder odometry and TF before controlled manual motion.
-4. Verify physical SLAM while manually rolling or driving in a controlled session.
-5. Measure the footprint and validate Nav2 and collision monitoring.
-6. Validate frontier previews before any autonomous motion.
+1. Run motor-disabled calibrated hardware bringup and check hand-rolled odometry and both TF edges.
+2. Validate physical SLAM while manually pushing the rover.
+3. Measure the outer footprint, including tire-to-tire width, and verify motor polarity and drive calibration before powered testing.
+4. Validate Nav2 and collision monitoring before progressing beyond frontier preview.
+
+Initial calibration uses a 0.045 m wheel radius, 0.3488 m wheel-center
+track, and 8,400 counts per output turn with forward encoder signs +1
+left and −1 right. The LiDAR mount is provisionally (0, 0, 0.127) m with
+zero yaw. The existing `uno-1.1` image supports this configuration.
+The final Nav2 footprint remains unset.
 
 ## Demo-only work
 

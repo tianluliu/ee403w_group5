@@ -240,11 +240,24 @@ class SessionTests(unittest.TestCase):
 
 
 class PhysicalConfigTests(unittest.TestCase):
-    def test_real_config_leaves_calibration_unset_and_refuses_mock(self):
+    def test_measured_encoder_signs_give_forward_odometry(self):
+        odom = EncoderOdometry(REAL)
+        odom.update(EncoderSnapshot(415, -6551, 100, protocol.STATE_DISARMED), 100)
+        pose = odom.update(EncoderSnapshot(8815, -14951, 1100, protocol.STATE_DISARMED), 1100)
+        self.assertEqual((pose.left_delta, pose.right_delta), (8400, 8400))
+        self.assertAlmostEqual(pose.left_mps, math.tau * 0.045)
+        self.assertAlmostEqual(pose.right_mps, pose.left_mps)
+        self.assertAlmostEqual(pose.x, pose.left_mps)
+        self.assertEqual((pose.y, pose.yaw), (0, 0))
+
+    def test_real_config_allows_calibrated_sensors_and_refuses_mock(self):
         for scope in ("physical_odometry", "physical_lidar", "physical_navigation", "physical_drive"):
             with self.subTest(scope=scope):
-                with self.assertRaises(IncompleteHardwareConfig):
+                if scope in ("physical_odometry", "physical_lidar"):
                     REAL.require_complete(scope)
+                else:
+                    with self.assertRaises(IncompleteHardwareConfig):
+                        REAL.require_complete(scope)
                 with self.assertRaisesRegex(IncompleteHardwareConfig, "mock configuration"):
                     MOCK.require_complete(scope)
         self.assertFalse(REAL.safety.motors_enabled)

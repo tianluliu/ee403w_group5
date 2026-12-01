@@ -240,7 +240,7 @@ class ArmAndDriveTests(unittest.TestCase):
         rig.bridge.connect()
         with self.assertRaises(IncompleteHardwareConfig) as ctx:
             rig.bridge.arm()
-        self.assertIn("drivetrain.wheel_radius_m", ctx.exception.missing)
+        self.assertIn("drivetrain.output_free_speed_rpm", ctx.exception.missing)
         self.assertEqual(rig.sent_cmds(), ["HELLO"])
         self.assertEqual(rig.mcu.state, p.STATE_DISARMED)
 

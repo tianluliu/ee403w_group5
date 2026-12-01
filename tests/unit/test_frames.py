@@ -188,9 +188,12 @@ class ConfigBackedTransformTests(unittest.TestCase):
     def test_laser_mount_from_mock_config(self):
         self.assertEqual(f.laser_mount_transform(MOCK.lidar), Transform(0.05, 0.0, 0.15, 0.0))
 
+    def test_laser_mount_from_physical_config(self):
+        self.assertEqual(f.laser_mount_transform(REAL.lidar), Transform(0.0, 0.0, 0.127, 0.0))
+
     def test_laser_mount_is_never_defaulted(self):
         with self.assertRaises(IncompleteHardwareConfig) as ctx:
-            f.laser_mount_transform(REAL.lidar)
+            f.laser_mount_transform(type(REAL.lidar)())
         self.assertEqual(sorted(ctx.exception.missing),
                          ["lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_yaw_rad", "lidar.mount_z_m"])
         partial = dataclasses.replace(MOCK.lidar, mount_z_m=None)

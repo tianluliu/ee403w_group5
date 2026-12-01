@@ -191,8 +191,9 @@ class ConfigDrivenPipelineTests(unittest.TestCase):
                 k.twist_to_drive(MOCK, Twist(0.0, bad))
 
     def test_real_config_refuses_and_lists_every_missing_value(self):
+        incomplete = dataclasses.replace(REAL, drivetrain=type(REAL.drivetrain)())
         with self.assertRaises(IncompleteHardwareConfig) as ctx:
-            k.twist_to_drive(REAL, Twist(0.1, 0.0))
+            k.twist_to_drive(incomplete, Twist(0.1, 0.0))
         self.assertEqual(
             sorted(ctx.exception.missing),
             ["drivetrain.output_free_speed_rpm", "drivetrain.track_width_m", "drivetrain.wheel_radius_m"])

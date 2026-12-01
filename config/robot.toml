@@ -24,8 +24,8 @@ cmd_ttl_ms        = 250      # Arduino zeroes motors if no fresh command within 
 link_timeout_ms   = 500      # Arduino disarms if NO valid frame at all within this time
 
 [drivetrain]
-# wheel_radius_m        = ?   # measure on chassis
-# track_width_m         = ?   # wheel-centre to wheel-centre, measure on chassis
+wheel_radius_m = 0.045      # preliminary, both wheel diameters measured at 90 mm
+track_width_m = 0.3488      # measured wheel-center to wheel-center
 # output_free_speed_rpm = ?   # from the actual gearmotor part number/datasheet at the supply voltage
 # left_motor_sign  = ?  # +/-1: physical forward command
 # right_motor_sign = ?
@@ -33,12 +33,13 @@ open_loop_derate = 0.7       # [PROPOSED] fraction of free speed achievable unde
 
 [encoders]
 present = "yes"
-counts_per_wheel_rev = 8400  # [DATASHEET] 64 edges (4×) per motor rev × 131.25:1
-# left_sign  = ?  # +/-1: normalize raw counts so wheel-forward is positive
-# right_sign = ?
+counts_per_wheel_rev = 8400  # 4× quadrature × 131.25:1 gearing, confirmed by three-turn checks
+left_sign = 1               # forward raw delta +25046 over 3 turns
+right_sign = -1             # forward raw delta -25291 over 3 turns
 
 [body]
-# Provisional description only: ≈0.305 m long and wide, ≈0.152 m high.
+# Provisional description: square plate ≈0.31 m long, body ≈0.152 m high.
+# Wheels extend outside the plate. Measure outer tire-to-tire width for Nav2.
 # footprint = [[x, y], ...]  # measured convex outline about base_link in metres
 # footprint_padding_m = ?    # positive clearance margin beyond measured outline
 # footprint_radius_m = ?    # circumscribed radius of chassis about base_link, measure
@@ -52,10 +53,11 @@ range_min_m = 0.05              # [DATASHEET] blind range
 range_max_m = 12.0              # [DATASHEET]
 scan_hz = 10.0                  # [DATASHEET] typical (8-12 Hz)
 angular_increment_deg = 0.72    # [DATASHEET] at 10 Hz / 5 kHz sampling
-# mount_x_m   = ?               # laser origin in base_link, measure
-# mount_y_m   = ?
-# mount_z_m   = ?
-# mount_yaw_rad = ?             # verify scan zero direction vs. robot forward
+# Preliminary measurement for SLAM: scan axis near the axle midpoint.
+mount_x_m = 0.0
+mount_y_m = 0.0
+mount_z_m = 0.127
+mount_yaw_rad = 0.0            # aligned with chassis forward
 
 [serial]
 lidar_port   = "/dev/ttyUSB0"   # prefer the C1 /dev/serial/by-id/ path on the Pi

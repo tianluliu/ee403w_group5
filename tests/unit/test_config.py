@@ -41,14 +41,20 @@ class RepoConfigFileTests(unittest.TestCase):
 
     def test_real_config_has_no_invented_physical_values(self):
         c = load_config(REAL)
-        for name in ("wheel_radius_m", "track_width_m", "output_free_speed_rpm"):
-            self.assertIsNone(getattr(c.drivetrain, name), name)
-        for name in ("footprint_radius_m", "length_m", "width_m"):
+        self.assertIsNone(c.drivetrain.output_free_speed_rpm)
+        for name in ("footprint_radius_m", "footprint", "footprint_padding_m", "length_m", "width_m"):
             self.assertIsNone(getattr(c.body, name), name)
-        for name in ("mount_x_m", "mount_y_m", "mount_z_m", "mount_yaw_rad"):
-            self.assertIsNone(getattr(c.lidar, name), name)
         self.assertIsNone(c.power.battery_capacity_ah)
         self.assertEqual((c.power.battery_chemistry, c.power.battery_nominal_v), ("LiFePO4", 12.8))
+
+    def test_real_config_has_initial_physical_calibration(self):
+        c = load_config(REAL)
+        self.assertEqual((c.drivetrain.wheel_radius_m, c.drivetrain.track_width_m), (0.045, 0.3488))
+        self.assertEqual((c.encoders.left_sign, c.encoders.right_sign), (1, -1))
+        self.assertEqual(
+            (c.lidar.mount_x_m, c.lidar.mount_y_m, c.lidar.mount_z_m, c.lidar.mount_yaw_rad),
+            (0.0, 0.0, 0.127, 0.0),
+        )
 
     def test_real_config_has_confirmed_uno_wiring(self):
         c = load_config(REAL)
@@ -72,7 +78,7 @@ class IncompleteConfigReportingTests(unittest.TestCase):
 
     def test_every_scope_reports_missing_values(self):
         for scope in ALL_SCOPES:
-            if scope == "firmware":
+            if scope in ("firmware", "odometry"):
                 continue
             with self.subTest(scope=scope):
                 self.assertTrue(self.real.missing(scope))
@@ -82,14 +88,14 @@ class IncompleteConfigReportingTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.missing, self.real.missing(scope))
 
     def test_missing_names_are_reported_not_guessed(self):
-        self.assertIn("drivetrain.wheel_radius_m", self.real.missing("odometry"))
+        self.assertFalse(self.real.missing("odometry"))
         self.assertIn("body.footprint_radius_m", self.real.missing("navigation"))
-        self.assertIn("lidar.mount_yaw_rad", self.real.missing("sim"))
+        self.assertIn("drivetrain.output_free_speed_rpm", self.real.missing("sim"))
 
     def test_error_message_lists_the_missing_keys(self):
         with self.assertRaises(IncompleteHardwareConfig) as ctx:
-            self.real.require_complete("odometry")
-        self.assertIn("drivetrain.wheel_radius_m", str(ctx.exception))
+            self.real.require_complete("physical_drive")
+        self.assertIn("drivetrain.output_free_speed_rpm", str(ctx.exception))
 
     def test_open_loop_speed_refuses_to_guess(self):
         with self.assertRaises(IncompleteHardwareConfig):
@@ -101,7 +107,7 @@ class IncompleteConfigReportingTests(unittest.TestCase):
 
     def test_partial_fill_still_reports_the_rest(self):
         partial = dataclasses.replace(
-            self.real, drivetrain=dataclasses.replace(self.real.drivetrain, wheel_radius_m=0.04))
+            self.real, drivetrain=dataclasses.replace(self.real.drivetrain, track_width_m=None))
         m = partial.missing("odometry")
         self.assertNotIn("drivetrain.wheel_radius_m", m)
         self.assertIn("drivetrain.track_width_m", m)

@@ -2,7 +2,6 @@
 
 import json
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -34,13 +33,7 @@ from lidar_robot.transport import LoopbackTransport
 @unittest.skipUnless(HAVE_ROS, "Requires ROS 2 Jazzy and built robot_base_bridge")
 class PhysicalBaseWiringTests(unittest.TestCase):
     def test_encoder_odom_tf_and_stop_share_the_same_motor_disabled_owner(self):
-        contents = (ROOT / "config/robot.toml").read_text()
-        contents = contents.replace("[drivetrain]", "[drivetrain]\nwheel_radius_m = 0.05\ntrack_width_m = 0.25")
-        contents = contents.replace("[encoders]", "[encoders]\nleft_sign = 1\nright_sign = 1")
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        config = Path(temp.name) / "robot.toml"
-        config.write_text(contents)
+        config = ROOT / "config/robot.toml"
         rclpy.init(args=["--ros-args", "-p", f"config_path:={config}"])
         self.addCleanup(rclpy.try_shutdown)
         executor = SingleThreadedExecutor()

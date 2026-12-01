@@ -66,7 +66,8 @@ After baseline metrics exist:
 
 - [ ] confirm exact motor part number
 - [x] confirm whether encoders exist
-- [ ] measure wheel radius, track width, body footprint, and LiDAR mount
+- [x] enter initial wheel diameter, track width, encoder signs, and provisional LiDAR mount
+- [ ] measure outer footprint including tire-to-tire width and choose padding
 - [ ] confirm battery/regulator/Uno power arrangement
 - [x] confirm MDD10A PWM/DIR wiring and common ground
 - [ ] confirm hardware fuse/kill switch
@@ -75,7 +76,7 @@ After baseline metrics exist:
 - [x] implement Arduino protocol-v1 firmware
 - [ ] verify Uno PWM and direction on the bench across USB reset and watchdog expiry
 - [x] implement additive encoder telemetry
-- [ ] reflash the Uno and run physical encoder probes
+- [x] verify raw encoder direction and count scale on `uno-1.1`
 - [x] implement real serial `Transport`
 - [x] implement the physical `/cmd_vel` bridge
 - [ ] validate the physical `/cmd_vel` path on the Pi
