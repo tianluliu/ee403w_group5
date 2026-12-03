@@ -217,13 +217,14 @@ before `NavigateToPose`. The autonomous service cannot clear the hold from an
 operator STOP or an observed watchdog disarm. The explorer publishes completion
 only after `/physical_base/stop` confirms DISARM. The powered launch shuts down
 the physical base if the explorer process exits.
-An idle zero preserves existing preparation. Zero or stale input during
-active motion ends the session and requires another preparation. The
-`/physical_base/stop` Trigger service clears pending commands, sends STOP
-and DISARM, and holds the base until
-explicit preparation. Zero-speed and stale-command stops leave the Uno
-disarmed. The independent Uno TTL and watchdog remain active if host
-commands or communication stop.
+An idle zero preserves existing preparation and leaves the Uno disarmed.
+A fresh zero during an active session sends zero duty immediately on the
+next control poll and refreshes it at the command cadence. The Uno remains
+armed, and the same goal can resume when Nav2 and the collision monitor
+return a fresh nonzero command. Stale, missing, or invalid input ends an
+active session with STOP and DISARM. The `/physical_base/stop` Trigger
+service also clears pending commands and holds the base until deliberate
+operator preparation. The independent Uno TTL and watchdog remain active.
 
 ## 7. Simulation/control interfaces
 

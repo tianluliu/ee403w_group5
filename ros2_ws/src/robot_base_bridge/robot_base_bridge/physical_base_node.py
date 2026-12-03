@@ -49,6 +49,7 @@ class PhysicalBase(Node):
         self._fault = None
         self._operator_hold = False
         self._last_command = None
+        self._last_drive = None
         self._fresh_after_ns = self.get_clock().now().nanoseconds
         self._next_drive_ms = 0
         self._diag = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
@@ -82,16 +83,21 @@ class PhysicalBase(Node):
     def _on_command(self, msg):
         stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
         now_ns = self.get_clock().now().nanoseconds
-        if (msg.header.frame_id not in ("", "base_link") or
-                stamp_ns <= self._fresh_after_ns or now_ns < stamp_ns):
+        if stamp_ns <= self._fresh_after_ns:
             return
         previous = self._last_command
         if previous and stamp_ns < previous[1]:
             return
         v, w = msg.twist.linear.x, msg.twist.angular.z
         unused = (msg.twist.linear.y, msg.twist.linear.z, msg.twist.angular.x, msg.twist.angular.y)
-        twist = Twist(v, w) if math.isfinite(v) and math.isfinite(w) and not any(unused) else None
-        self._last_command = (twist, stamp_ns, self._bridge_clock.now_ms())
+        if (msg.header.frame_id not in ("", "base_link") or now_ns < stamp_ns
+                or not math.isfinite(v) or not math.isfinite(w) or any(unused)):
+            # Reject now so a subsequent valid message cannot overwrite the fault
+            # before the next control poll.
+            self._clear_commands()
+            self._session.update(None)
+            return
+        self._last_command = (Twist(v, w), stamp_ns, self._bridge_clock.now_ms())
 
     def _current_command(self):
         if self._last_command is None:
@@ -105,6 +111,7 @@ class PhysicalBase(Node):
 
     def _clear_commands(self):
         self._last_command = None
+        self._last_drive = None
         self._fresh_after_ns = self.get_clock().now().nanoseconds
 
     def _stop(self, _request, response):
@@ -150,12 +157,20 @@ class PhysicalBase(Node):
                 self._clear_commands()
                 return
             if self._motion and not self._operator_hold:
-                command = self._current_command()
-                if not self._session.active or command in (None, Twist()) or now >= self._next_drive_ms:
-                    self._session.update(command, still_fresh=lambda: self._current_command() == command)
-                    self._next_drive_ms = now + self._cfg.limits.cmd_period_ms
+                self._drive_tick(now)
         except (BridgeError, ValueError) as exc:
             self._latch_fault(exc)
+
+    def _drive_tick(self, now):
+        command = self._current_command()
+        if command is None and self._last_command is None and not self._session.active:
+            # Explicit preparation may precede the first Nav2 message.
+            return
+        entering_zero = command == Twist() and self._last_drive != command
+        if not self._session.active or command is None or entering_zero or now >= self._next_drive_ms:
+            self._session.update(command, still_fresh=lambda: self._current_command() == command)
+            self._last_drive = command
+            self._next_drive_ms = now + self._cfg.limits.cmd_period_ms
 
     def _latch_fault(self, exc):
         self._clear_commands()

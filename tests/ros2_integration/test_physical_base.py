@@ -1,7 +1,8 @@
-"""Exercise the physical ROS node with an in-memory, motor-disabled Uno."""
+"""Exercise the physical ROS node with an in-memory Uno."""
 
 import json
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -12,6 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 try:
     import rclpy
+    from geometry_msgs.msg import TwistStamped
     from nav_msgs.msg import Odometry
     from rclpy.clock import ROSClock
     from rclpy.executors import SingleThreadedExecutor
@@ -70,3 +72,60 @@ class PhysicalBaseWiringTests(unittest.TestCase):
                             for t in transforms))
         self.assertTrue(future.result().success)
         self.assertFalse({"ARM", "DRV"} & {protocol.decode(frame).cmd for frame in link.write_log})
+
+    def test_zero_and_resume_then_operator_stop_and_invalid_command(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "robot.toml"
+            source = (ROOT / "config/robot.toml").read_text()
+            config.write_text(source.replace("motors_enabled = false", "motors_enabled = true"))
+            rclpy.init(args=["--ros-args", "-p", f"config_path:={config}", "-p", "enable_motion:=true"])
+            self.addCleanup(rclpy.try_shutdown)
+            mcu = MockMotorController(SystemClock(), caps=3)
+            link = LoopbackTransport(mcu)
+            with patch("robot_base_bridge.physical_base_node.SerialTransport", return_value=link):
+                base = PhysicalBase()
+        self.addCleanup(base.destroy_node)
+        self.addCleanup(base.shutdown_link)
+
+        def command(speed):
+            msg = TwistStamped()
+            msg.header.stamp = base.get_clock().now().to_msg()
+            msg.header.frame_id = "base_link"
+            msg.twist.linear.x = speed
+            base._on_command(msg)
+            base._poll()
+
+        def arm_count():
+            return sum(protocol.decode(frame).cmd == "ARM" for frame in link.write_log)
+
+        self.assertTrue(base._prepare(Trigger.Request(), Trigger.Response()).success)
+        base._poll()  # Idle after preparation, before the first message.
+        self.assertTrue(base._session.ready)
+        command(0.05)
+        self.assertEqual(arm_count(), 1)
+        self.assertGreater(mcu.outputs[0], 0)
+
+        command(0.0)  # Brakes even before the next periodic drive refresh.
+        self.assertEqual(mcu.outputs, (0, 0))
+        self.assertTrue(base._session.active)
+        self.assertEqual(mcu.state, protocol.STATE_ARMED)
+        base._next_drive_ms = 0
+        command(0.05)
+        self.assertEqual(arm_count(), 1)
+        self.assertGreater(mcu.outputs[0], 0)
+
+        self.assertTrue(base._stop(Trigger.Request(), Trigger.Response()).success)
+        self.assertTrue(base._operator_hold)
+        self.assertFalse(base._prepare_autonomous(Trigger.Request(), Trigger.Response()).success)
+        command(0.05)
+        self.assertEqual(arm_count(), 1)
+        self.assertEqual(mcu.state, protocol.STATE_DISARMED)
+
+        self.assertTrue(base._prepare(Trigger.Request(), Trigger.Response()).success)
+        command(0.05)
+        self.assertEqual(arm_count(), 2)
+        command(float("nan"))
+        command(0.05)
+        self.assertEqual(arm_count(), 2)
+        self.assertEqual(mcu.outputs, (0, 0))
+        self.assertEqual(mcu.state, protocol.STATE_DISARMED)

@@ -23,15 +23,16 @@ class MotionSession:
         return self.ready
 
     def update(self, command: Twist | None, *, still_fresh: Callable[[], bool] = lambda: True) -> None:
-        """Stop an active session on zero, stale, or invalid input. Only prepare authorizes motion."""
-        if command is None or command == Twist():
-            if self.active or self.bridge.mcu_state == protocol.STATE_ARMED:
+        """Drive fresh commands, including zero, within the prepared session."""
+        if command is None:
+            if self.active or self.ready or self.bridge.mcu_state == protocol.STATE_ARMED:
                 self.inhibit()
             return
         if self.active and self.bridge.mcu_state != protocol.STATE_ARMED:
             self.inhibit()
             return
-        if not (self.ready or self.active):
+        # Idle zeros from Nav2 must neither arm the Uno nor consume preparation.
+        if not self.active and (not self.ready or command == Twist()):
             return
         try:
             if not self.active:

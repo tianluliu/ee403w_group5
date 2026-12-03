@@ -634,9 +634,9 @@ the box appears on `/scan` and in the local and global costmaps. Confirm
 the collision monitor is active. Prepare and send the goal only with an
 operator at the physical stop. Watch `/plan` for a route around the box
 and keep the rover clear of it. Live SLAM should continue updating. A
-collision-monitor zero ends the physical motion session. If the rover
-stops or a safe route is unavailable, cancel the goal and inspect before
-another deliberate preparation.
+fresh collision-monitor zero keeps the rover stationary within the active
+session. A later fresh, safe nonzero command can resume the same goal.
+Call the STOP service when you need to prevent resumption.
 
 #### Test C — stop and no resume
 
@@ -645,7 +645,7 @@ rover stops promptly, the service confirms DISARM, and
 `/physical/encoders` shows DISARMED with zero duty. Verify it stays
 stopped even if Nav2 still has a goal. Cancel the old goal with Ctrl-C
 in the `ros2 action send_goal` terminal before deliberately preparing
-again. Zero and stale commands cannot authorize a new session. Use the
+again. Fresh zero commands hold an active session at zero duty. Stale or invalid input ends it. Use the
 physical motor power disconnect if the service is unavailable. Leave USB
 connected during the first floor test.
 
@@ -703,11 +703,22 @@ active Nav2 controllers and collision monitor, and `Explorer ready in
 AUTONOMOUS mode`. For each frontier expect `Path validated`, `Physical
 motion prepared for frontier goal`, and then `Autonomous navigation goal
 accepted`. A preparation failure suppresses the frontier and sends no goal.
-A collision-induced zero during motion disarms the session. That goal
-cannot resume motor output and can fail through Nav2's progress checks.
-Only preparation for a later, separately validated goal can start the next
-session. An operator STOP or watchdog hold blocks even those requests.
-After an operator STOP, stop the launch before starting a new trial.
+A fresh zero during motion should show zero applied duty and an
+active, ARMED session. Nav2 can continue the same goal after a pause
+with fresh nonzero commands. Stale or invalid input still disarms.
+An operator STOP or watchdog hold blocks autonomous preparation. After
+an operator STOP, stop the launch before starting a new trial.
+
+Before the retry, check the two active costmaps report 0.35 m inflation.
+The temporary footprint and padding stay as configured. Save the
+collision-monitor and physical-base topics on the run so a repeated
+progress abort can be compared against the actual command and MCU state.
+
+```bash
+ros2 param get /local_costmap/local_costmap inflation_layer.inflation_radius
+ros2 param get /global_costmap/global_costmap inflation_layer.inflation_radius
+ros2 topic info /cmd_vel --verbose
+```
 
 Terminal 2 is the emergency STOP. Keep the command ready before launch.
 

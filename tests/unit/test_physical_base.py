@@ -198,18 +198,55 @@ class SessionTests(unittest.TestCase):
         self.session.update(self.move)
         self.assertEqual(self.commands().count("ARM"), 2)
 
-    def test_zero_or_operator_stop_ends_session_without_preparing_another(self):
-        for end_session in (lambda: self.session.update(Twist()), self.session.inhibit):
-            with self.subTest(end_session=end_session):
-                self.assertTrue(self.session.prepare())
-                self.session.update(self.move)
-                end_session()
-                self.assertEqual(self.commands()[-2:], ["STOP", "DISARM"])
-                self.assertEqual(self.mcu.outputs, (0, 0))
-                before = list(self.commands())
-                self.session.update(Twist())
-                self.session.update(self.move)
-                self.assertEqual(self.commands(), before)
+    def test_fresh_zeros_hold_active_session_and_nonzero_resumes(self):
+        self.assertTrue(self.session.prepare())
+        self.session.update(Twist())
+        self.assertTrue(self.session.ready)
+        self.assertEqual(self.mcu.state, protocol.STATE_DISARMED)
+
+        self.session.update(self.move)
+        self.assertTrue(self.session.active)
+        self.assertEqual(self.mcu.state, protocol.STATE_ARMED)
+        before = len(self.link.write_log)
+        for _ in range(8):
+            self.clock.advance(100)
+            self.session.update(Twist())
+            self.assertEqual(self.mcu.outputs, (0, 0))
+            self.assertEqual(self.mcu.state, protocol.STATE_ARMED)
+            self.assertTrue(self.session.active)
+        for request in self.link.write_log[before:]:
+            frame = protocol.decode(request)
+            self.assertEqual((frame.cmd, frame.fields[1:]), ("DRV", ("0", "0", "250")))
+
+        self.session.update(self.move)
+        self.assertEqual(self.commands().count("ARM"), 1)
+        self.assertGreater(self.mcu.outputs[0], 0)
+
+    def test_operator_inhibit_stops_and_revokes_session(self):
+        self.assertTrue(self.session.prepare())
+        self.session.update(self.move)
+        self.assertTrue(self.session.inhibit())
+        self.assertEqual(self.commands()[-2:], ["STOP", "DISARM"])
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        before = list(self.commands())
+        self.session.update(Twist())
+        self.session.update(self.move)
+        self.assertEqual(self.commands(), before)
+        self.assertTrue(self.session.prepare())
+        self.session.update(self.move)
+        self.assertEqual(self.commands().count("ARM"), 2)
+
+    def test_invalid_twist_stops_and_revokes_session(self):
+        self.assertTrue(self.session.prepare())
+        self.session.update(self.move)
+        with self.assertRaises(ValueError):
+            self.session.update(Twist(float("nan"), 0))
+        self.assertEqual(self.commands()[-2:], ["STOP", "DISARM"])
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        self.assertFalse(self.session.active)
+        self.assertFalse(self.session.ready)
+        self.session.update(self.move)
+        self.assertEqual(self.commands().count("ARM"), 1)
 
     def test_stale_while_arming_and_stale_active_stream(self):
         self.session.prepare()
@@ -220,6 +257,10 @@ class SessionTests(unittest.TestCase):
         self.session.prepare()
         self.session.update(self.move)
         self.session.update(None)
+        self.assertEqual(self.commands()[-2:], ["STOP", "DISARM"])
+        self.assertEqual(self.mcu.state, protocol.STATE_DISARMED)
+        self.assertFalse(self.session.active)
+        self.assertFalse(self.session.ready)
         self.session.update(self.move)
         self.assertEqual(self.commands().count("DRV"), 1)
         self.assertEqual(self.mcu.outputs, (0, 0))

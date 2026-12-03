@@ -144,7 +144,7 @@ Then tune exploration and compare against the baseline.
 
 1. Verify positive yaw on a manual counterclockwise turn and check the provisional static LiDAR transform.
 2. Check the temporary footprint against the rover and verify the powered launch and STOP path.
-3. Record the first powered autonomous mapping trial, including collision handling and final DISARM.
+3. Rerun powered autonomous mapping and verify Nav2 can resume after a fresh zero without another ARM.
 4. Refine drive calibration and measure the final outer footprint.
 
 Initial calibration uses a 0.045 m wheel radius, 0.3488 m wheel-center
@@ -160,8 +160,13 @@ padding, the Pololu #4756 nominal 76 RPM, and 0.08 m/s and 0.4 rad/s host
 limits. The team has confirmed that positive duty drives each wheel forward,
 so the tracked motor signs are +1/+1. The powered exploration launch
 requires explicit opt-in and prepares each validated Nav2 goal. Completion
-waits for an acknowledged STOP/DISARM. Powered mapping and obstacle
-avoidance on the floor remain unverified.
+waits for an acknowledged STOP/DISARM. In the first powered trial the
+rover started driving, stopped, then did not respond to Nav2 recovery.
+The team also observed a 0.300 m inflation radius warning against the
+0.311127 m circumscribed footprint. The follow-up keeps an active session
+armed at zero duty during fresh zero commands and sets physical costmap
+inflation to 0.35 m. Stale or invalid input and emergency STOP still
+disarm. The physical rerun and obstacle avoidance remain unverified.
 
 ## Demo-only work
 
