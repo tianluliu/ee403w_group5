@@ -81,7 +81,7 @@ class SupervisorObservationTests(unittest.TestCase):
                     "_on_revocation_stop", "_fail_latched_goal", "_on_physical_base_fault",
                     "_cancel_faulted_goal", "_on_fault_stop", "_on_nav_goal_response", "_on_nav_result",
                     "_publish_goal_keepalive", "_end_navigation", "_finish_nav_result", "_physical_timing_event",
-                    "_cleanup_suppressed", "_is_suppressed"}
+                    "_cleanup_suppressed", "_is_suppressed", "_escape_pose", "_enter_trapped"}
         cls.body = [n for n in cls.body if isinstance(n, ast.Assign)
                     or isinstance(n, ast.FunctionDef) and n.name in selected]
         cls.bases = []
@@ -89,7 +89,8 @@ class SupervisorObservationTests(unittest.TestCase):
                             names=[ast.alias(name='annotations')], level=0), cls], type_ignores=[])
         ast.fix_missing_locations(module)
         import math
-        namespace = {"time": time, "math": math, "Bool": SimpleNamespace,
+        from lidar_robot.recovery_geometry import meaningful_displacement
+        namespace = {"meaningful_displacement": meaningful_displacement, "time": time, "math": math, "Bool": SimpleNamespace,
                      "Trigger": SimpleNamespace(Request=SimpleNamespace), "String": SimpleNamespace,
                      "GoalStatus": SimpleNamespace(STATUS_SUCCEEDED=4),
                      "NavigateToPose": SimpleNamespace(Goal=SimpleNamespace),
@@ -106,6 +107,8 @@ class SupervisorObservationTests(unittest.TestCase):
         node._lease_pub = node._lease_token = node._goal_accept_deadline = None
         node._tf_diagnostics = False
         node._readiness_topic = ""
+        node._escape_odom = None
+        node._escape_start = None
         node._physical_snapshot = None
         node._readiness_wait_started = None
         node._revoke_client = Mock()
@@ -467,6 +470,31 @@ class PhysicalExplorerServiceTests(unittest.TestCase):
         node._poll_motion_request()
         node._nav_client.send_goal_async.assert_called_once()
         self.assertEqual(node._state, node.NAVIGATING)
+
+    def test_physical_stationary_goal_failure_traps_only_after_stop_ack(self):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        node = self.node()
+        node._lease_pub = Mock()
+        node._lease_token = "active"
+        node._readiness_topic = "/physical/timing"
+        node._escape_start = (1.0, 2.0, 0.0)
+        node._escape_odom = ((1.0, 2.0, 0.0), 1_000_000_000)
+        reply = Future()
+        node._revoke_client.call_async.return_value = reply
+        action = Future()
+        action.set_result(SimpleNamespace(status=6, result=SimpleNamespace(error_code=1)))
+        node._on_nav_result(action)
+        self.assertEqual(node._state, node.REVOKING)
+        self.assertIsNone(node._lease_token)
+        reply.set_result(SimpleNamespace(success=True, message="STOP/DISARM confirmed"))
+        node._poll_motion_request()
+        self.assertEqual(node._state, node.TRAPPED)
+        node._evaluate()
+        node._nav_client.send_goal_async.assert_not_called()
+        node._complete_pub.publish.assert_not_called()
 
     def test_outer_navigation_result_revokes_before_settling_or_suppression(self):
         from concurrent.futures import Future

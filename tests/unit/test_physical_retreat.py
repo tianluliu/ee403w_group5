@@ -82,10 +82,10 @@ class PhysicalRetreatTests(unittest.TestCase):
 
 
 class PhysicalRecoveryTreeTests(unittest.TestCase):
-    def test_physical_recovery_replans_and_reaches_backup_before_spin_and_wait(self):
+    def test_physical_recovery_allows_one_replan_after_motion_recovery(self):
         rewrite = load_functions(BRINGUP, {"rewrite_backup_tree"}, {})["rewrite_backup_tree"]
         tree = ElementTree.fromstring(
-            '<RecoveryNode number_of_retries="6">'
+            '<Tree><RecoveryNode name="NavigateRecovery" number_of_retries="6">'
             '<PipelineSequence name="NavigateWithReplanning">'
             '<RateController hz="1.0"><ComputePathToPose/></RateController>'
             '<RecoveryNode name="FollowPath" number_of_retries="1">'
@@ -94,20 +94,19 @@ class PhysicalRecoveryTreeTests(unittest.TestCase):
             '<RoundRobin name="RecoveryActions"><Sequence name="ClearingActions"/>'
             '<Spin spin_dist="1.57"/><Wait wait_duration="5"/>'
             '<BackUp backup_dist="0.30" backup_speed="0.15" error_code_id="{backup}"/>'
-            '</RoundRobin></RecoveryNode>')
+            '</RoundRobin></RecoveryNode></Tree>')
         rewrite(tree)
-        pipeline, recovery = tree
+        self.assertEqual(tree[0].get("number_of_retries"), "1")
+        pipeline, recovery = tree[0]
         self.assertEqual([child.tag for child in pipeline], ["RateController", "FollowPath"])
         self.assertEqual(pipeline[0].get("hz"), "1.0")
         self.assertEqual(pipeline[1].get("error_code_id"), "{follow_path_error_code}")
-        self.assertEqual([child.tag for child in recovery], ["BackUp", "Sequence", "Spin", "Wait"])
+        self.assertEqual([child.tag for child in recovery], ["BackUp", "Spin"])
         self.assertEqual(recovery[0].attrib, {
             "backup_dist": "0.15", "backup_speed": "0.025", "time_allowance": "15",
             "server_name": "physical_backup", "error_code_id": "{backup}",
         })
-        self.assertEqual(recovery[1].get("name"), "ClearingActions")
-        self.assertEqual(recovery[2].attrib, {"spin_dist": "0.35", "time_allowance": "3.0"})
-        self.assertEqual(recovery[3].get("wait_duration"), "0.5")
+        self.assertEqual(recovery[1].attrib, {"spin_dist": "0.35", "time_allowance": "3.0"})
         with self.assertRaises(RuntimeError):
             rewrite(ElementTree.fromstring("<RoundRobin/>"))
 

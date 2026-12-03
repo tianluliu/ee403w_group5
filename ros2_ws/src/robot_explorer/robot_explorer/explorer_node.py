@@ -38,6 +38,7 @@ from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rcl_interfaces.msg import Log
 from .tf_diagnostics import pose_fields, result_fields, stamp_ns, tf_snapshot
 from lidar_robot.benchmark import BenchmarkLog
+from lidar_robot.recovery_geometry import meaningful_displacement
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
@@ -72,6 +73,7 @@ class ExplorerNode(Node):
     STOPPING = "STOPPING"
     COMPLETE = "COMPLETE"
     PHYSICAL_FAULT = "PHYSICAL_FAULT"
+    TRAPPED = "TRAPPED"
     REVOKING = "REVOKING"
 
     def __init__(self) -> None:
@@ -232,6 +234,8 @@ class ExplorerNode(Node):
         self._evaluation_stages = {}
         self._last_physical_evaluation_start = None
         self._revoke_client = None
+        self._escape_odom = None
+        self._escape_start = None
         if self._readiness_topic:
             self._revoke_client = self.create_client(Trigger, revoke_service)
             self._lease_pub = self.create_publisher(String, "/physical/autonomous_keepalive", 1)
@@ -240,6 +244,7 @@ class ExplorerNode(Node):
             self._readiness_sub = self.create_subscription(
                 String, self._readiness_topic, self._on_physical_readiness, 1)
             self._evaluation_pub = self.create_publisher(String, "/physical/frontier_timing", 10)
+            self._escape_odom_sub = self.create_subscription(Odometry, "/odom", self._on_escape_odom, 1)
             self._base_fault_sub = self.create_subscription(
                 String, "/physical/base_fault", self._on_physical_base_fault, map_qos)
 
@@ -521,6 +526,28 @@ class ExplorerNode(Node):
         self._candidate_pose = None
         self._candidate_count = 0
 
+    def _on_escape_odom(self, msg):
+        position = msg.pose.pose.position
+        yaw = _quaternion_to_yaw(msg.pose.pose.orientation)
+        pose = (position.x, position.y, yaw)
+        if msg.header.frame_id == "odom" and msg.child_frame_id == "base_link" and all(map(math.isfinite, pose)):
+            self._escape_odom = (pose, stamp_ns(msg.header.stamp))
+
+    def _escape_pose(self):
+        if self._escape_odom is not None:
+            pose, stamp = self._escape_odom
+            if 0 <= self.get_clock().now().nanoseconds - stamp < 500_000_000:
+                return pose
+        return None
+
+    def _enter_trapped(self, reason):
+        # Called only after the physical goal's STOP/DISARM acknowledgement.
+        self._latched_goal = None
+        self._reset_candidate()
+        self._set_state(self.TRAPPED, reason)
+        self._physical_timing_event("trapped", reason=reason)
+        self.get_logger().error(f"TRAPPED after STOP/DISARM: {reason}. Inspect before restarting.")
+
     def _on_physical_readiness(self, msg):
         snapshot = json.loads(msg.data)
         self._physical_snapshot = snapshot
@@ -589,7 +616,7 @@ class ExplorerNode(Node):
         return result
 
     def _evaluate(self) -> None:
-        if self._state in (self.COMPLETE, self.PHYSICAL_FAULT):
+        if self._state in (self.COMPLETE, self.PHYSICAL_FAULT, self.TRAPPED):
             return
         if self._state == self.STOPPING:
             if self._motion_request is None:
@@ -1116,6 +1143,8 @@ class ExplorerNode(Node):
             self._publish_goal_keepalive()
             if self._state == self.PHYSICAL_FAULT:
                 return
+        if self._readiness_topic:
+            self._escape_start = self._escape_pose()
         try:
             future = self._nav_client.send_goal_async(request)
         except Exception:
@@ -1221,6 +1250,15 @@ class ExplorerNode(Node):
                 + self._settle_time_s
             )
             return
+
+        if self._readiness_topic:
+            end = self._escape_pose()
+            if self._escape_start is None or end is None:
+                self._enter_trapped("physical navigation failed with stale odometry")
+                return
+            if not meaningful_displacement(self._escape_start, end):
+                self._enter_trapped("physical navigation and bounded recovery failed without measured motion")
+                return
 
         error_code = getattr(
             wrapped.result,

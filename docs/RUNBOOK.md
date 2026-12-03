@@ -1137,11 +1137,15 @@ ros2 bag info "$run_dir/bag"
 #### Measure physical exploration responsiveness
 
 The powered physical NavigateToPose tree escalates the first recoverable
-FollowPath failure to BackUp. It replans after a successful recovery.
-If needed, the recovery order continues with a local and global costmap
-clear, a 0.35 rad Spin with a 3 s allowance, and a final 0.5 s Wait. The
-1 Hz global replan rate, planner-side contextual recovery and six outer
-retries carry over. The physical progress checker allows 3 s between
+FollowPath failure to BackUp, followed by at most one 0.35 rad Spin
+with a 3 s allowance if BackUp fails. A successful recovery permits
+one replan. The general recovery cycle has no Wait or costmap-only
+success branch. Planner-side contextual recovery and the 1 Hz global
+replan rate still apply. After an unsuccessful physical goal, the
+explorer waits for STOP/DISARM acknowledgement. If odometry is stale
+or the goal produced no meaningful axle displacement, it latches
+`TRAPPED` and stops dispatching frontiers until an operator inspects
+and restarts the launch. This state is distinct from completion. The physical progress checker allows 3 s between
 pose changes exceeding 0.02 m or 0.15 rad. The explorer evaluates every
 0.5 s, requires two consistent candidate checks and planner validation,
 settles for 0.5 s, and suppresses failed goals for 9 s. Completion still
@@ -1196,6 +1200,13 @@ left and right, and compare measured positions to `/scan` transformed
 to `base_link`. Repeat with representative low and high obstacles to
 identify objects that do not intersect the scan plane. Address any
 coverage gap before relying on autonomy in that environment.
+
+The swept-envelope framework is exercised with synthetic footprints.
+Runtime still uses the existing Collision Monitor geometry and current
+BackUp and Spin commands. Connect clearance-based maneuver selection
+only after measuring the envelope and braking bounds and verifying
+the monitor uses the same geometry. Keep curved recovery disabled
+until its complete swept path has been validated.
 
 Use the same sourced shell setup as physical bringup. For a short
 diagnostic capture, prepend `EE403W_PHYSICAL_MOTION_TRACE=1` to the

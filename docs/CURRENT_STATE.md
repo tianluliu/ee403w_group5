@@ -462,3 +462,12 @@ located in time or matched to a body point from the bag alone.
 The four previous Pi evaluations took 0.994–1.862 s. The new run's
 282 full evaluations measured 35.5 ms median and 87.4 ms p95, at a
 500.0 ms median interval.
+
+The physical recovery tree now permits one replan after a successful
+motion recovery. A failed BackUp may be followed by one bounded Spin.
+An unsuccessful physical goal with no measured axle displacement, or
+stale odometry, enters `TRAPPED` after acknowledged STOP/DISARM and
+ends autonomous goal dispatch. The synthetic axle-envelope framework
+can evaluate bounded straight retreats and either signed turn, but
+does not change live geometry or route motion before physical
+measurement and validation.
