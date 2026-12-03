@@ -15,6 +15,7 @@ from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 from lidar_robot.config import IncompleteHardwareConfig, load_config
+from lidar_robot.validated_geometry import ValidatedGeometry
 
 
 def root_path():
@@ -105,14 +106,16 @@ def navigation_actions(context):
         raise ValueError("physical_backup requires the powered physical launch")
     path, cfg = physical_config(context, motion=motion)
     cfg.require_complete("physical_navigation")
+    profile_path = os.environ.get("EE403W_VALIDATED_GEOMETRY_FILE", "") if backup else ""
+    profile = ValidatedGeometry.load(profile_path) if profile_path else None
     # RewrittenYaml applies each leaf to both physical costmaps. Footprint needs
     # to remain a ROS string containing the polygon serialization.
     from nav2_common.launch import RewrittenYaml
     parameters = RewrittenYaml(
         source_file=str(root_path() / "config/nav2_physical.yaml"),
         param_rewrites={
-            "footprint": json.dumps(cfg.body.footprint),
-            "footprint_padding": str(cfg.body.footprint_padding_m),
+            "footprint": json.dumps(profile.footprint if profile else cfg.body.footprint),
+            "footprint_padding": str(profile.envelope.margin if profile else cfg.body.footprint_padding_m),
         },
         convert_types=True,
     )
@@ -121,12 +124,12 @@ def navigation_actions(context):
                        config_path=path, enable_motion=LaunchConfiguration("enable_motion"))]
     tree_path = None
     if backup:
-        tree_path, backup_actions = physical_backup_actions()
+        tree_path, backup_actions = physical_backup_actions(profile_path, profile=profile)
         actions.extend(backup_actions)
     return actions + nav2_actions(parameters, autostart=autostart, tree_path=tree_path)
 
 
-def rewrite_backup_tree(tree):
+def rewrite_backup_tree(tree, *, geometry_aware=False):
     recovery = tree.find(".//RoundRobin[@name='RecoveryActions']")
     pipeline = tree.find(".//PipelineSequence[@name='NavigateWithReplanning']")
     follow = None if pipeline is None else pipeline.find("RecoveryNode[@name='FollowPath']")
@@ -143,17 +146,17 @@ def rewrite_backup_tree(tree):
     # Allow a second plan only when a motion recovery actually succeeds.
     # A failed BackUp may proceed to one Spin within the same recovery tick.
     outer.set("number_of_retries", "1")
-    recovery[:] = [backup, spin]
+    recovery[:] = [backup] if geometry_aware else [backup, spin]
     # Escalate the first recoverable FollowPath failure directly to system recovery.
     pipeline[list(pipeline).index(follow)] = follow.find("FollowPath")
 
 
-def physical_backup_actions():
+def physical_backup_actions(profile_path="", *, profile=None):
     from ament_index_python.packages import get_package_share_directory
     source = (Path(get_package_share_directory("nav2_bt_navigator")) / "behavior_trees"
               / "navigate_to_pose_w_replanning_and_recovery.xml")
     tree = ElementTree.parse(source)
-    rewrite_backup_tree(tree)
+    rewrite_backup_tree(tree, geometry_aware=bool(profile_path))
     scratch = TemporaryDirectory(prefix="rover-physical-nav-")
     output = Path(scratch.name) / "navigate_to_pose.xml"
     tree.write(output, encoding="utf-8", xml_declaration=True)
@@ -161,8 +164,21 @@ def physical_backup_actions():
     def cleanup(_context):
         scratch.cleanup()
 
+    parameters = {"use_sim_time": False}
+    if profile_path:
+        import yaml
+        config = yaml.safe_load((root_path() / "config/nav2_physical.yaml").read_text())
+        stop = config["collision_monitor"]["ros__parameters"]["VelocityPolygonHardStop"]
+        rear, front, right, left = profile.envelope.straight_bounds(0.0, profile.forward_stop_m)
+        forward = json.loads(stop["forward"]["points"])
+        xs, ys = zip(*forward)
+        if rear < min(xs) or front > max(xs) or right < min(ys) or left > max(ys):
+            raise ValueError("Measured forward stopping envelope exceeds the existing HardStop")
+        parameters["geometry_profile"] = str(Path(profile_path).resolve())
+        for direction in ("backward", "rotate_left", "rotate_right", "forward", "fallback"):
+            parameters[f"hard_stop_{direction}"] = stop[direction]["points"]
     backup = Node(package="robot_base_bridge", executable="physical_backup_node",
-                  output="screen", parameters=[{"use_sim_time": False}])
+                  output="screen", parameters=[parameters])
     return str(output), [
         RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=cleanup)])),
         RegisterEventHandler(OnProcessExit(target_action=backup, on_exit=[

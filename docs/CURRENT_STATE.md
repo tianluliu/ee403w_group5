@@ -471,3 +471,12 @@ ends autonomous goal dispatch. The synthetic axle-envelope framework
 can evaluate bounded straight retreats and either signed turn, but
 does not change live geometry or route motion before physical
 measurement and validation.
+
+A separately approved geometry profile can now supply the rectangular
+axle-relative envelope to both costmaps, frontier clearance, and the
+physical recovery action. The action checks fresh scan and odom TF,
+the existing HardStop envelopes, and the measured stopping sweep.
+It can request a shorter reverse or choose either signed turn. The
+legacy launch remains the default. The gated profile, signed-turn
+pipeline and loaded calibration still need validation on the Pi and
+rover before physical acceptance. NavFn and RPP remain configured.

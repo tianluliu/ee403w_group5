@@ -15,10 +15,16 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.task import Future
+from rclpy.time import Time
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import LaserScan
+from tf2_ros import Buffer, TransformException, TransformListener
 from std_msgs.msg import String
 
 from lidar_robot.autonomous_lease import AutonomousLease
-from lidar_robot.physical_retreat import PhysicalRetreat, RetreatLimits, RetreatStatus
+from lidar_robot.physical_retreat import PhysicalRetreat, PhysicalTurn, RetreatLimits, RetreatStatus
+from lidar_robot.recovery_geometry import choose_escape
+from lidar_robot.validated_geometry import ValidatedGeometry
 
 
 class PhysicalBackup(Node):
@@ -34,6 +40,19 @@ class PhysicalBackup(Node):
         self._fault = False
         self._reserved = False
         self._action = None
+        self._scan = None
+        self._selected = None
+        profile_path = self.declare_parameter("geometry_profile", "").value
+        self._geometry = ValidatedGeometry.load(profile_path) if profile_path else None
+        if self._geometry:
+            self._hard_stop = {}
+            for direction in ("backward", "rotate_left", "rotate_right", "forward", "fallback"):
+                points = json.loads(self.declare_parameter(f"hard_stop_{direction}", "").value)
+                xs, ys = zip(*points)
+                self._hard_stop[direction] = (min(xs), max(xs), min(ys), max(ys))
+            self._tf = Buffer()
+            self._tf_listener = TransformListener(self._tf, self)
+            self.create_subscription(LaserScan, "/scan", self._on_scan, qos_profile_sensor_data)
         self._velocity = self.create_publisher(TwistStamped, "cmd_vel_nav", 1)
         self.create_subscription(Odometry, "/odom", self._on_odom, 1)
         self.create_subscription(String, "/physical/autonomous_keepalive", self._on_keepalive, 1)
@@ -75,6 +94,79 @@ class PhysicalBackup(Node):
         if 0 <= stamp_age < self.ODOM_MAX_AGE_S and now - received < self.ODOM_MAX_AGE_S:
             return pose
         return None
+
+    def _on_scan(self, msg):
+        self._scan = msg, time.monotonic()
+
+    def _clearance_points(self, now):
+        if self._scan is None or self._pose(now) is None:
+            return ()
+        scan, arrived = self._scan
+        source = Time.from_msg(scan.header.stamp)
+        clock = self.get_clock().now()
+        if (scan.header.frame_id != "laser" or now - arrived >= 0.3
+                or not 0 <= clock.nanoseconds - source.nanoseconds < 300_000_000
+                or not scan.angle_increment > 0 or not math.isfinite(scan.angle_min)
+                or not math.isfinite(scan.angle_increment)
+                or len(scan.ranges) * scan.angle_increment < 6.2
+                or not math.isfinite(scan.range_max) or scan.range_max < 1.0
+                or not 0 <= scan.range_min < scan.range_max):
+            return ()
+        try:
+            latest = self._tf.lookup_transform("odom", "base_link", Time())
+            target = Time.from_msg(latest.header.stamp)
+            if not 0 <= clock.nanoseconds - target.nanoseconds < 150_000_000:
+                return ()
+            transform = self._tf.lookup_transform_full(
+                "base_link", target, "laser", source, "odom").transform
+        except TransformException:
+            return ()
+        q = transform.rotation
+        tx, ty = transform.translation.x, transform.translation.y
+        if (not all(map(math.isfinite, (tx, ty, q.x, q.y, q.z, q.w)))
+                or abs(q.x) > 0.001 or abs(q.y) > 0.001
+                or not 0.999 <= math.hypot(q.z, q.w) <= 1.001):
+            return ()
+        c, s = 1 - 2 * q.z * q.z, 2 * q.w * q.z
+        points = []
+        for i, r in enumerate(scan.ranges):
+            if scan.range_min <= r <= scan.range_max:
+                angle = scan.angle_min + i * scan.angle_increment
+                x, y = r * math.cos(angle), r * math.sin(angle)
+                points.append((tx + c*x - s*y, ty + s*x + c*y))
+        return points
+
+    def _monitor_clear(self, points, kind):
+        direction = {"reverse": "backward", "left": "rotate_left", "right": "rotate_right"}[kind]
+        # Smoother may still be decelerating a previous command. Collision
+        # Monitor independently gates every intermediate velocity.
+        rear, front, right, left = self._hard_stop[direction]
+        return bool(points) and not any(rear <= x <= front and right <= y <= left for x, y in points)
+
+    def _choose(self, now, limits):
+        points = self._clearance_points(now)
+        profile = self._geometry
+        allowed = [kind for kind in ("reverse", "left", "right") if self._monitor_clear(points, kind)]
+        if points and not allowed:
+            return None, "rear and rotation HardStop envelopes obstructed"
+        return choose_escape(profile.envelope, points, fresh=bool(points),
+                             stopping_distance=profile.reverse_stop_m,
+                             stopping_angle=profile.left_stop_rad,
+                             right_stopping_angle=profile.right_stop_rad,
+                             allowed=allowed, max_reverse=limits.distance_m)
+
+    def _maneuver_clear(self, now, retreat):
+        points = self._clearance_points(now)
+        kind = self._selected
+        if not self._monitor_clear(points, kind):
+            return False
+        profile = self._geometry
+        if kind == "reverse":
+            remaining = max(0.0, retreat.limits.distance_m - retreat.distance_m)
+            return profile.envelope.reverse_clear(points, remaining, profile.reverse_stop_m)
+        remaining = math.copysign(max(0.0, abs(retreat.angle) - retreat.progress_rad), retreat.angle)
+        stopping = profile.left_stop_rad if kind == "left" else profile.right_stop_rad
+        return profile.envelope.rotation_clear(points, remaining, stopping)
 
     def _on_keepalive(self, msg):
         self._lease = (msg.data, time.monotonic()) if msg.data else None
@@ -125,21 +217,39 @@ class PhysicalBackup(Node):
                 return self._result(handle, status, 0.0)
             finally:
                 self._reserved = False
-        retreat = PhysicalRetreat(self._limits(handle.request), pose, now)
+        limits = self._limits(handle.request)
+        self._selected = None
+        if self._geometry:
+            choice, reason = self._choose(now, limits)
+            if choice is None or handle.is_cancel_requested:
+                self._reserved = False
+                self._publish_velocity(0.0)
+                self.get_logger().warning(f"Geometry recovery rejected: {reason}")
+                status = RetreatStatus.CANCELED if handle.is_cancel_requested else RetreatStatus.CLEARANCE_LOST
+                return self._result(handle, status, 0.0)
+            self._selected = choice.kind
+            self.get_logger().info(f"Geometry recovery selected {choice.kind} extent {choice.extent:.3f}")
+            if choice.kind == "reverse":
+                limits = RetreatLimits(choice.extent, limits.speed_mps, limits.time_s)
+        turn = self._selected in ("left", "right")
+        retreat = (PhysicalTurn(choice.extent, pose, now, limits.time_s) if turn
+                   else PhysicalRetreat(limits, pose, now))
         finished = Future()
         self._action = (handle, retreat, token, finished)
-        self.get_logger().info("Physical BackUp started through cmd_vel_nav")
+        if not turn:
+            self.get_logger().info("Physical BackUp started through cmd_vel_nav")
         try:
             return await finished
         finally:
             self._action = None
             self._reserved = False
 
-    def _publish_velocity(self, linear):
+    def _publish_velocity(self, linear, angular=0.0):
         command = TwistStamped()
         command.header.stamp = self.get_clock().now().to_msg()
         command.header.frame_id = "base_link"
         command.twist.linear.x = linear
+        command.twist.angular.z = angular
         self._velocity.publish(command)
 
     def _tick(self):
@@ -151,7 +261,13 @@ class PhysicalBackup(Node):
         now = time.monotonic()
         linear = retreat.step(now, self._pose(now), authorized=self._authorized(now, token),
                               canceled=handle.is_cancel_requested)
-        self._publish_velocity(linear)
+        if self._selected and retreat.status == RetreatStatus.RUNNING and not self._maneuver_clear(now, retreat):
+            retreat.status = RetreatStatus.CLEARANCE_LOST
+            linear = 0.0
+        if self._selected in ("left", "right"):
+            self._publish_velocity(0.0, linear)
+        else:
+            self._publish_velocity(linear)
         if retreat.status == RetreatStatus.RUNNING:
             handle.publish_feedback(BackUp.Feedback(distance_traveled=retreat.distance_m))
         else:
@@ -159,7 +275,7 @@ class PhysicalBackup(Node):
 
     def _result(self, handle, status, elapsed_s):
         result = BackUp.Result(total_elapsed_time=Duration(seconds=elapsed_s).to_msg())
-        if status == RetreatStatus.SUCCEEDED:
+        if status in (RetreatStatus.SUCCEEDED, RetreatStatus.TURN_SUCCEEDED):
             handle.succeed()
         elif status == RetreatStatus.CANCELED:
             handle.canceled()
@@ -167,6 +283,7 @@ class PhysicalBackup(Node):
             result.error_code = {
                 RetreatStatus.TIMEOUT: BackUp.Result.TIMEOUT,
                 RetreatStatus.ODOM_UNAVAILABLE: BackUp.Result.TF_ERROR,
+                RetreatStatus.CLEARANCE_LOST: BackUp.Result.COLLISION_AHEAD,
             }.get(status, BackUp.Result.UNKNOWN)
             result.error_msg = status.value
             handle.abort()

@@ -54,7 +54,7 @@ class PhysicalRetreatTests(unittest.TestCase):
             handle = SimpleNamespace(is_cancel_requested=cancel, publish_feedback=Mock())
             finished = Mock()
             finished.done.return_value = False
-            node = SimpleNamespace(_action=(handle, retreat, "lease", finished),
+            node = SimpleNamespace(_selected=None, _action=(handle, retreat, "lease", finished),
                                    _lease=("lease", lease_at), _base_status_at=now, _fault=False,
                                    BASE_STATUS_MAX_AGE_S=1.5, _pose=Mock(return_value=pose),
                                    _publish_velocity=Mock(), _result=Mock())
@@ -123,3 +123,17 @@ class PhysicalRecoveryTreeTests(unittest.TestCase):
         self.assertEqual(custom["behavior_server"], stock["behavior_server"])
         self.assertEqual(custom["velocity_smoother"]["remappings"], [("cmd_vel", "cmd_vel_nav")])
         self.assertEqual(custom["collision_monitor"]["remappings"], [])
+
+
+class PhysicalTurnTests(unittest.TestCase):
+    def test_turn_requires_signed_motion_and_stops_on_cancel(self):
+        from lidar_robot.physical_retreat import PhysicalTurn
+
+        turn = PhysicalTurn(-0.35, (0.0, 0.0, 0.0), 0.0, 15.0)
+        self.assertEqual(turn.step(0.5, (0, 0, 0.35), authorized=True), -0.4)
+        self.assertEqual(turn.step(1.0, (0, 0, -0.20), authorized=True, canceled=True), 0.0)
+        self.assertEqual(turn.status, RetreatStatus.CANCELED)
+
+        turn = PhysicalTurn(0.35, (0.0, 0.0, 0.0), 0.0, 15.0)
+        self.assertEqual(turn.step(1.0, (0, 0, 0.35), authorized=True), 0.0)
+        self.assertEqual(turn.status, RetreatStatus.TURN_SUCCEEDED)

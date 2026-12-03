@@ -43,3 +43,27 @@ class PhysicalEscapeGeometryTests(unittest.TestCase):
                                      rejected={"reverse", "left", "right"})
         self.assertIsNone(choice)
         self.assertIn("previously failed", reason)
+
+
+class ValidatedGeometryGateTests(unittest.TestCase):
+    def test_requires_evidence_and_explicit_approval(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from lidar_robot.validated_geometry import CHECKS, ValidatedGeometry
+
+        profile = dict(rear=-0.09, front=0.31, right=-0.18, left=0.19, margin=0.02,
+                       forward_stop_m=0.03, reverse_stop_m=0.02, left_stop_rad=0.04,
+                       right_stop_rad=0.05, evidence="synthetic fixture")
+        profile.update(dict.fromkeys(CHECKS, True))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "profile.json"
+            path.write_text(json.dumps(profile))
+            with self.assertRaises(ValueError):
+                ValidatedGeometry.load(path)
+            profile["deployment_approved"] = True
+            path.write_text(json.dumps(profile))
+            loaded = ValidatedGeometry.load(path)
+            self.assertEqual(loaded.footprint[2], [-0.09, -0.18])
+            self.assertEqual(loaded.right_stop_rad, 0.05)

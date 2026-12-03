@@ -11,6 +11,8 @@ import unittest
 import uuid
 
 try:
+    from lidar_robot.recovery_geometry import AxleEnvelope
+    from lidar_robot.validated_geometry import ValidatedGeometry
     import rclpy
     from action_msgs.msg import GoalStatus
     from ament_index_python.packages import PackageNotFoundError, get_package_prefix
@@ -248,9 +250,9 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
                     return
             self.fail("Timed out waiting for physical BackUp or routed velocity")
 
-        def start_backup(angle):
+        def start_backup(angle, *, distance=0.39):
             pump(angle, lambda: backup._lease is not None and backup._base_status_at is not None
-                 and backup._pose(time.monotonic()) is not None)
+                 and backup._pose(time.monotonic()) is not None, distance=distance)
             upstream.clear()
             smoothed.clear()
             commands.clear()
@@ -260,7 +262,7 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
             goal.speed = 0.025
             goal.time_allowance.sec = 15
             sent = client.send_goal_async(goal)
-            pump(angle, sent.done)
+            pump(angle, sent.done, distance=distance)
             handle = sent.result()
             self.assertTrue(handle.accepted)
             return handle
@@ -287,3 +289,43 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         self.assertTrue(commands)
         self.assertTrue(all(command.twist.linear.x == 0.0 for command in commands))
         self.assertEqual(upstream[-1].twist.linear.x, 0.0)
+
+        # Exercise the gated action with a synthetic envelope and transformed
+        # scan observations. The commands still traverse actual Jazzy nodes.
+        backup._geometry = ValidatedGeometry(AxleEnvelope(-0.34, 0.22, -0.17, 0.20, 0.02),
+                                            0.02, 0.02, 0.04, 0.04)
+        backup._hard_stop = {"backward": (-0.45, 0.24, -0.40, 0.40),
+                             "rotate_left": (-0.45, 0.45, -0.45, 0.45),
+                             "rotate_right": (-0.45, 0.45, -0.45, 0.45)}
+        backup._clearance_points = lambda _: [(-0.50, 0.0)]
+        shorter = start_backup(math.pi, distance=0.50)
+        pump(math.pi, lambda: commands and commands[-1].twist.linear.x < 0, distance=0.50)
+        self.assertAlmostEqual(backup._action[1].limits.distance_m, 0.10)
+        canceled = shorter.cancel_goal_async()
+        result = shorter.get_result_async()
+        pump(math.pi, lambda: canceled.done() and result.done()
+             and upstream[-1].twist.linear.x == 0.0, distance=0.50)
+        self.assertEqual(result.result().status, GoalStatus.STATUS_CANCELED)
+
+        for point in ((-0.25, -0.36), (-0.2422, 0.0042)):
+            backup._clearance_points = lambda _, hit=point: [hit]
+            trapped = start_backup(math.pi, distance=0.24)
+            result = trapped.get_result_async()
+            pump(math.pi, lambda: result.done() and upstream, distance=0.24)
+            self.assertEqual(result.result().status, GoalStatus.STATUS_ABORTED)
+            self.assertEqual(result.result().result.error_code, BackUp.Result.COLLISION_AHEAD)
+            self.assertTrue(all(cmd.twist.linear.x == 0.0 and cmd.twist.angular.z == 0.0
+                                for cmd in upstream))
+
+        backup._geometry = ValidatedGeometry(AxleEnvelope(-0.34, 0.50, -0.35, 0.35, 0.02),
+                                            0.02, 0.12, 0.04, 0.04)
+        for sign in (-1, 1):
+            backup._clearance_points = lambda _, side=sign: [(-0.50, 0.0), (0.30, -side * 0.46)]
+            turn = start_backup(math.pi, distance=0.50)
+            pump(math.pi, lambda: commands and sign * commands[-1].twist.angular.z > 0,
+                 distance=0.50)
+            canceled = turn.cancel_goal_async()
+            result = turn.get_result_async()
+            pump(math.pi, lambda: canceled.done() and result.done()
+                 and upstream[-1].twist.angular.z == 0.0, distance=0.50)
+            self.assertEqual(result.result().status, GoalStatus.STATUS_CANCELED)

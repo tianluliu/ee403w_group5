@@ -32,6 +32,7 @@ ALLOWED_THIRD_PARTY = {
     "diagnostic_msgs",
     "nav2_common",
     "ament_index_python",
+    "yaml",
     "sensor_msgs",
     "geometry_msgs",
     "nav_msgs",
@@ -638,6 +639,7 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
         namespace = {
             "math": math,
+            "os": SimpleNamespace(environ={}),
             "LaunchConfiguration": lambda name: SimpleNamespace(perform=lambda _: args[name]),
             "physical_config": Mock(side_effect=lambda _, motion: (
                 self.validate_motion(config, motion), config)),

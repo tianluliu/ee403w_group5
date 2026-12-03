@@ -59,18 +59,20 @@ class EscapeChoice:
 
 
 def choose_escape(envelope, points, *, fresh, stopping_distance, stopping_angle,
-                  rejected=()):
+                  rejected=(), allowed=("reverse", "left", "right"), max_reverse=0.15,
+                  right_stopping_angle=None):
     """Choose a bounded maneuver from already transformed, coverage-checked points."""
     if (not fresh or not points or not all(math.isfinite(x) and math.isfinite(y) for x, y in points)
             or not math.isfinite(stopping_distance) or stopping_distance < 0
             or not math.isfinite(stopping_angle) or stopping_angle < 0):
         return None, "stale or invalid clearance telemetry"
-    if "reverse" not in rejected:
-        for distance in (0.15, 0.10, 0.05):
-            if envelope.reverse_clear(points, distance, stopping_distance):
+    if "reverse" in allowed and "reverse" not in rejected:
+        for distance in sorted({min(max_reverse, d) for d in (0.15, 0.10, 0.05)}, reverse=True):
+            if distance > 0 and envelope.reverse_clear(points, distance, stopping_distance):
                 return EscapeChoice("reverse", distance), ""
     for kind, angle in (("left", 0.35), ("right", -0.35)):
-        if kind not in rejected and envelope.rotation_clear(points, angle, stopping_angle):
+        stop = right_stopping_angle if kind == "right" and right_stopping_angle is not None else stopping_angle
+        if kind in allowed and kind not in rejected and envelope.rotation_clear(points, angle, stop):
             return EscapeChoice(kind, angle), ""
     reason = "insufficient rear clearance and both rotation sweeps obstructed"
     if rejected:

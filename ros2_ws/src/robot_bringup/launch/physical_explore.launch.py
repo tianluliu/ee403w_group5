@@ -1,6 +1,7 @@
 """Physical exploration with separately gated powered autonomous operation."""
 
 import math
+import os
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, EmitEvent, OpaqueFunction, RegisterEventHandler
@@ -8,6 +9,8 @@ from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+from lidar_robot.validated_geometry import ValidatedGeometry
 
 from robot_bringup.physical import config_argument, include, motion_argument, physical_config
 
@@ -22,6 +25,9 @@ def _exploration_actions(context):
     cfg.require_complete("physical_navigation")
     body = cfg.body
     clearance = max(math.hypot(x, y) for x, y in body.footprint) + body.footprint_padding_m
+    profile_path = os.environ.get("EE403W_VALIDATED_GEOMETRY_FILE", "") if autonomous else ""
+    if profile_path:
+        clearance = ValidatedGeometry.load(profile_path).envelope.clearance_radius
     parameters = {"autonomous": autonomous, "clearance_m": clearance, "use_sim_time": False}
     if autonomous:
         parameters.update(decision_period_s=0.5, persistence_checks=2, settle_time_s=0.5,
