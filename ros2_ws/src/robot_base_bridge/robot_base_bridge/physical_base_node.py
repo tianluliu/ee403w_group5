@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 from dataclasses import asdict
 
 import rclpy
@@ -74,6 +75,11 @@ class PhysicalBase(Node):
                                durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._fault_pub = self.create_publisher(String, "/physical/base_fault", fault_qos)
         self._encoder_debug = self.create_publisher(String, "/physical/encoders", 10)
+        self._motion_trace = None
+        if os.environ.get("EE403W_PHYSICAL_MOTION_TRACE") == "1":
+            self._motion_trace = self.create_publisher(
+                String, "/physical/motion_trace",
+                QoSProfile(depth=4, reliability=ReliabilityPolicy.BEST_EFFORT))
         self._stop_service = self.create_service(Trigger, "~/stop", self._stop)
         if self._odometry is not None:
             self._odom_pub = self.create_publisher(Odometry, "/odom", 10)
@@ -222,6 +228,7 @@ class PhysicalBase(Node):
                 raise BridgeError("unexpected armed Uno outside a physical motion session")
             if self._session.active and sample.state == protocol.STATE_DISARMED:
                 raise BridgeError("Uno unexpectedly DISARMED during motion (check watchdog/link)")
+            pose = None
             if self._odometry is not None:
                 pose = self._odometry.update(sample, now)
                 if pose is None:
@@ -235,8 +242,11 @@ class PhysicalBase(Node):
                 self._clear_commands()
                 self._encoder_hold_since_ms = None
                 self.get_logger().info("ENC telemetry recovered; waiting for fresh velocity")
+            drive = None
             if self._motion and not self._operator_hold:
-                self._drive_tick(now)
+                drive = self._drive_tick(now)
+            if getattr(self, "_motion_trace", None) is not None:
+                self._publish_motion_trace(stamp.nanoseconds, pose, drive)
         except (BridgeError, ValueError) as exc:
             self._latch_fault(exc)
 
@@ -287,7 +297,7 @@ class PhysicalBase(Node):
         if not self._session.active or command is None or entering_zero or now >= self._next_drive_ms:
             if command is None and (self._session.ready or self._session.active):
                 self._session_revoke_reason = "stale_cmd_without_lease"
-            self._session.update(
+            drive = self._session.update(
                 command,
                 still_fresh=lambda: (
                     (self._lease.token is None or self._lease_valid())
@@ -299,6 +309,28 @@ class PhysicalBase(Node):
             )
             self._last_drive = command
             self._next_drive_ms = now + self._cfg.limits.cmd_period_ms
+            return drive
+        return None
+
+    def _publish_motion_trace(self, encoder_stamp_ns, pose, drive):
+        last = self._last_command
+        self._motion_trace.publish(String(data=json.dumps({
+            "encoder_stamp_ns": encoder_stamp_ns,
+            "trace_stamp_ns": self.get_clock().now().nanoseconds,
+            "encoder": asdict(self._sample),
+            "odometry": asdict(pose) if pose is not None else None,
+            "acknowledged_drive": asdict(drive) if drive is not None else None,
+            "acknowledged_wire_duty": self._bridge.last_acknowledged_drive if drive is not None else None,
+            "last_input_stamp_ns": last[1] if last is not None else None,
+            "last_input_age_ms": self._bridge_clock.now_ms() - last[2] if last is not None else None,
+            "lease_active": self._lease_valid(),
+            "session_active": self._session.active,
+            "session_ready": self._session.ready,
+            "operator_hold": self._operator_hold,
+            "stale_command_zero": self._zero_due_to_stale_cmd,
+            "encoder_request_ms": self._encoder_request_ms,
+            "encoder_poll_gap_ms": self._encoder_poll_gap_ms,
+        })))
 
     def _latch_fault(self, exc):
         self._fault = str(exc)

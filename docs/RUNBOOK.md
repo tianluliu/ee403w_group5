@@ -1183,6 +1183,67 @@ incoming command. A point reconstructed offline from scan/TF alone
 may differ from the point seen by the monitor if timestamp coverage
 or callback ordering differs.
 
+#### Audit axle-referenced geometry and record a contact investigation
+
+Use the driven axle midpoint projected onto the floor as the origin for
+measurements. Positive x points forward and positive y points left. Mark
+the axle midpoint on a top-down outline and record signed x/y bounds of
+all rigid parts, both tires at their outer edges, and the caster through
+a full swivel. Record wheel diameter and wheel-center spacing. Measure
+laser x/y/z and check the scan plane for body occlusion. With propulsion
+power disconnected, place one known target at a time in front, behind,
+left and right, and compare measured positions to `/scan` transformed
+to `base_link`. Repeat with representative low and high obstacles to
+identify objects that do not intersect the scan plane. Address any
+coverage gap before relying on autonomy in that environment.
+
+Use the same sourced shell setup as physical bringup. For a short
+diagnostic capture, prepend `EE403W_PHYSICAL_MOTION_TRACE=1` to the
+physical launch command. This publishes `/physical/motion_trace` at
+successful encoder polls without adding serial requests. The trace
+includes encoder receipt time, sample uptime and counts, odometric
+wheel speeds, session and lease state, the latest command stamp/age,
+and the raw wire duty for a newly acknowledged DRV in that poll.
+A null DRV field means there was no acknowledged DRV in that poll.
+The acknowledgement is distinct from a wheel-speed or physical PWM
+measurement. Fault logs and the existing STAT diagnostics are still
+needed for watchdogs and unacknowledged traffic.
+
+```bash
+run_dir="$HOME/rover-runs/axle-contact-audit-01"
+mkdir -p "$run_dir"
+ros2 bag record -o "$run_dir/bag" --topics \
+  /scan /tf /tf_static /odom /plan /rosout /diagnostics \
+  /cmd_vel_nav /cmd_vel_smoothed /cmd_vel /collision_monitor_state \
+  /collision_monitor/collision_points_marker /physical_hard_stop \
+  /physical_slow_zone /physical_reverse_slow_zone /local_costmap/published_footprint \
+  /physical/encoders /physical/motion_trace /physical/base_fault \
+  /physical/timing /physical/frontier_timing
+```
+
+Save publisher endpoint identities with
+`ros2 topic info /cmd_vel_nav --verbose` and
+`ros2 topic info /cmd_vel --verbose`. Save the launch log alongside
+the bag. A short synchronized side or overhead video with scale and
+an operator time marker is needed to place physical contact relative
+to the scan, velocity and duty chain. Omit tokens and local credentials
+from shared artifacts. Track stamp-to-stop and stop-to-wheel-still
+separately. Summarize repeated measurements with p50, p95 and p99
+alongside sample counts. Compare with a capture without the point
+markers to check recorder load.
+
+Progress from motor-disconnected tests to the documented secured,
+wheels-up STOP/watchdog checks. Then run supervised loaded calibration
+in clear space at the current caps before any obstacle trial. Measure
+breakaway in both directions on each wheel, steady wheel speed versus
+duty, acceleration, and measured stopping distance. Keep a physical
+motor disconnect within reach. Before floor autonomy, use the measured
+outline and stopping distances to test the rear/side/rotation swept
+envelopes with soft targets, then validate front blockage with clear
+retreat, blocked retreat with a safe alternative, and an inescapable
+case. Use repeated trials before reviewing speed. An unchanged pose
+after a clear or a wait does not establish escape.
+
 #### Diagnose an encoder hold and a stalled physical retreat
 
 Compare the three velocity topics during each `Physical BackUp started`

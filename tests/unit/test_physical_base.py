@@ -249,6 +249,19 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.commands().count("ARM"), 1)
         self.assertGreater(self.mcu.outputs[0], 0)
 
+    def test_only_acknowledged_drive_returns_duty_for_trace(self):
+        self.assertIsNone(self.session.update(self.move))
+        self.assertTrue(self.session.prepare())
+        self.assertIsNone(self.session.update(Twist()))
+        drive = self.session.update(self.move)
+        self.assertEqual(self.bridge.last_acknowledged_drive,
+                         (drive.left_permille, -drive.right_permille))
+        self.assertEqual(self.bridge.last_acknowledged_drive, self.mcu.outputs)
+        stopped = self.session.update(self.move, still_fresh=lambda: False,
+                                      allow_stale_zero=lambda: True)
+        self.assertEqual((stopped.left_permille, stopped.right_permille), (0, 0))
+        self.assertEqual(self.bridge.last_acknowledged_drive, (0, 0))
+
     def test_operator_inhibit_stops_and_revokes_session(self):
         self.assertTrue(self.session.prepare())
         self.session.update(self.move)

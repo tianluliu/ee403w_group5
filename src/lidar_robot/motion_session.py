@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 from . import protocol
 from .bridge import BridgeError
-from .kinematics import Twist
+from .kinematics import DriveCommand, Twist
 
 
 class MotionSession:
@@ -23,18 +23,18 @@ class MotionSession:
         return self.ready
 
     def update(self, command: Twist | None, *, still_fresh: Callable[[], bool] = lambda: True,
-               allow_stale_zero: Callable[[], bool] = lambda: False) -> None:
+               allow_stale_zero: Callable[[], bool] = lambda: False) -> DriveCommand | None:
         """Drive fresh commands, including zero, within the prepared session."""
         if command is None:
             if self.active or self.ready or self.bridge.mcu_state == protocol.STATE_ARMED:
                 self.inhibit()
-            return
+            return None
         if self.active and self.bridge.mcu_state != protocol.STATE_ARMED:
             self.inhibit()
-            return
+            return None
         # Idle zeros from Nav2 must neither arm the Uno nor consume preparation.
         if not self.active and (not self.ready or command == Twist()):
-            return
+            return None
         try:
             if not self.active:
                 self.ready = False
@@ -43,11 +43,13 @@ class MotionSession:
             if not still_fresh():
                 if not allow_stale_zero():
                     self.inhibit()
-                    return
+                    return None
                 command = Twist()
-            self.bridge.send_twist(command)
+            drive = self.bridge.send_twist(command)
             if self.bridge.mcu_state != protocol.STATE_ARMED:
                 self.inhibit()
+                return None
+            return drive
         except (BridgeError, ValueError):
             self.inhibit()
             raise

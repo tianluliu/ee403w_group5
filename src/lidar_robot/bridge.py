@@ -150,6 +150,7 @@ class MotorBridge:
         self._asm = protocol.FrameAssembler()
         self.mcu_state: Optional[str] = None     # last state the MCU reported; None = unknown
         self.info: Optional[McuInfo] = None
+        self.last_acknowledged_drive: tuple[int, int] | None = None
         self.last_error: Optional[str] = None
         self.stats = BridgeStats()
 
@@ -212,6 +213,7 @@ class MotorBridge:
             self.stop()
             raise
         self._expect_ack(reply)
+        self.last_acknowledged_drive = (left, right)
         return cmd
 
     def stop(self, *, attempts: int | None = None) -> bool:

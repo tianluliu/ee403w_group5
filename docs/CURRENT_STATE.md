@@ -428,3 +428,37 @@ passed.
 See the [runbook](RUNBOOK.md#physical-robot-bringup-on-the-pi) for the raw probe,
 reflash, measurement and acceptance steps. The team verified motor-disabled hardware bringup and provisionally validated
 hand-pushed SLAM on the Pi. Powered ROS checks are pending.
+
+### Axle reference and collision investigation
+
+The operator confirmed that the C1 is centered above the driven axle,
+with the chassis extending forward. Existing differential-drive
+odometry references the axle midpoint as `base_link`; the provisional
+zero horizontal laser transform is consistent with that convention.
+The symmetric body polygon is provisional. Both physical costmaps
+receive its configured footprint and padding. FootprintApproach
+subscribes to the local published footprint, while the directional
+HardStop and SlowZones still use independent fixed polygons. Frontier
+clearance is a circular bound about the axle. A global grid path and
+a reachable frontier alone cannot establish a feasible heading
+transition for an asymmetric body.
+
+The measured axle-relative outline, caster sweep, LiDAR coverage, and
+loaded braking response are inputs to a revised swept envelope. Until
+those arrive, the physical geometry and recovery/control policy are
+unchanged. An opt-in host trace records acknowledged wire duty,
+encoder feedback, freshness and session state without extra UART
+traffic. The [runbook](RUNBOOK.md#audit-axle-referenced-geometry-and-record-a-contact-investigation)
+defines the capture and staged acceptance procedure.
+
+In the `frontier-optimized-01` capture on `64b0b64`, 51 BackUps and 50
+Spins ended with the same stationary odometry pose. Upstream recovery
+commands reached the smoother. The monitor stayed in HardStop, and
+the bag had no final velocity messages inside the recovery intervals.
+A single later invalid-source transition was a separate event. The
+recorded directional polygons contained a persistent rear obstacle
+in both reverse and spin. The reported physical contact cannot be
+located in time or matched to a body point from the bag alone.
+The four previous Pi evaluations took 0.994–1.862 s. The new run's
+282 full evaluations measured 35.5 ms median and 87.4 ms p95, at a
+500.0 ms median interval.
