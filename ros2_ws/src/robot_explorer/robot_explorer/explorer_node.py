@@ -45,6 +45,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from lidar_robot.exploration import (
     GridMap,
+    evaluate_physical_frontiers,
     find_frontier_clusters,
     rank_frontiers,
 )
@@ -229,6 +230,7 @@ class ExplorerNode(Node):
         self._readiness_wait_started = None
         self._evaluation_pub = None
         self._evaluation_stages = {}
+        self._last_physical_evaluation_start = None
         self._revoke_client = None
         if self._readiness_topic:
             self._revoke_client = self.create_client(Trigger, revoke_service)
@@ -564,6 +566,8 @@ class ExplorerNode(Node):
 
     def _evaluate_profiled(self):
         started = time.perf_counter()
+        previous_start = self._last_physical_evaluation_start
+        self._last_physical_evaluation_start = started
         self._evaluation_stages = {}
         if self._tf_diagnostics:
             self._evaluate_timed()
@@ -571,7 +575,9 @@ class ExplorerNode(Node):
             self._evaluate()
         self._evaluation_pub.publish(String(data=json.dumps({
             "ros_now_ns": self.get_clock().now().nanoseconds, "state": self._state,
-            "evaluate_s": time.perf_counter() - started, "stages_s": self._evaluation_stages,
+            "evaluate_s": time.perf_counter() - started,
+            "evaluation_interval_s": None if previous_start is None else started - previous_start,
+            "stages_s": self._evaluation_stages,
         })))
 
     def _frontier_stage(self, name, work, *args, **kwargs):
@@ -649,27 +655,31 @@ class ExplorerNode(Node):
         if self._benchmark is not None and self._benchmark.metrics.started is None:
             self._observe("ready")
 
-        clusters = self._frontier_stage("find_frontier_clusters", find_frontier_clusters,
-            grid,
-            robot_cell,
-            clearance_m=self._clearance_m,
-            min_cluster_size=self._min_cluster_size,
-        )
+        if self._evaluation_pub is not None:
+            clusters, ranked = evaluate_physical_frontiers(
+                grid, robot_cell, clearance_m=self._clearance_m,
+                min_cluster_size=self._min_cluster_size, standoff_m=self._standoff_m,
+                information_radius_m=self._information_radius_m, stage=self._frontier_stage,
+            )
+            known_count = self._frontier_stage("known_cell_count", lambda: len(grid.data) - grid.data.count(-1))
+        else:
+            clusters = self._frontier_stage("find_frontier_clusters", find_frontier_clusters,
+                grid,
+                robot_cell,
+                clearance_m=self._clearance_m,
+                min_cluster_size=self._min_cluster_size,
+            )
 
-        ranked = self._frontier_stage("rank_frontiers", rank_frontiers,
-            grid,
-            robot_cell,
-            clusters,
-            clearance_m=self._clearance_m,
-            standoff_m=self._standoff_m,
-            information_radius_m=self._information_radius_m,
-        )
+            ranked = self._frontier_stage("rank_frontiers", rank_frontiers,
+                grid,
+                robot_cell,
+                clusters,
+                clearance_m=self._clearance_m,
+                standoff_m=self._standoff_m,
+                information_radius_m=self._information_radius_m,
+            )
 
-        known_count = sum(
-            1
-            for value in msg.data
-            if value != -1
-        )
+            known_count = sum(value != -1 for value in msg.data)
 
         usable = []
 

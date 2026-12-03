@@ -307,8 +307,18 @@ carry over. The physical-only responsiveness profile now uses
 BackUp-first recovery, a 3 s pose progress allowance, and 0.5 s explorer
 evaluation and settle periods. The initial timing target is BackUp
 within about 5 s of a genuine stationary stall under healthy conditions.
-Demo responsiveness still needs a motor-free Jazzy pass and a powered
-timing capture.
+The powered `f8ef78e` report measured 3.065 s from HardStop to
+BackUp start and 0.181 s from FollowPath failure to BackUp start.
+The bag shows all five retreat attempts held by HardStop during
+negative commands. Recorded in-zone returns were consistently at the
+right-rear corner, approximately x −0.26 to −0.21 m and y −0.37 to
+−0.35 m in `base_link`. The rover did not move, and the bag did not
+record the monitor's exact transformed scan or polygon outputs.
+The four complete Pi frontier evaluations took 0.994–1.862 s, of which
+0.853–1.596 s was ranking. The physical evaluator now shares one
+inflation and distance flood-fill per map evaluation. Collision
+geometry and physical safety policies carry over pending a measured
+rigid envelope and controlled repeat.
 
 ## Demo-only work
 

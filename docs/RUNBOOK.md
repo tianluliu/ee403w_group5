@@ -1163,6 +1163,26 @@ Also check the next valid frontier dispatch after a goal result. Keep
 the existing speed limits during the trial. The 3 s BackUp no-progress
 guard still protects blocked or ineffective reverse attempts.
 
+#### Profile physical frontiers and identify reverse HardStop returns
+
+Use `/physical/frontier_timing` evaluation records for computation time
+(`evaluate_s`) and elapsed time between evaluation starts
+(`evaluation_interval_s`). Stage timings are in `stages_s` for occupancy
+grid preparation, inflation, combined reachability and path distances,
+frontier cells and clustering, goal generation, and ranking. Compare
+records with actual frontier work, since early exits have empty stages.
+
+For a focused reverse HardStop capture, also record `/scan`, `/tf`,
+`/tf_static`, `/physical_hard_stop`, `/physical_reverse_slow_zone`,
+the three velocity topics, `/collision_monitor_state` and
+`/physical/encoders`. If the Jazzy monitor exposes
+`/collision_monitor/collision_points_marker`, include it in a short
+capture to record the points the monitor actually transformed into
+`base_link`. Align those points with the polygon selected for the same
+incoming command. A point reconstructed offline from scan/TF alone
+may differ from the point seen by the monitor if timestamp coverage
+or callback ordering differs.
+
 #### Diagnose an encoder hold and a stalled physical retreat
 
 Compare the three velocity topics during each `Physical BackUp started`

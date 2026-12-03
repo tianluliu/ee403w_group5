@@ -200,3 +200,9 @@ frontier for 9 s. Planner validation still precedes dispatch. Completion
 uses five checks at least one second apart with the existing map-growth
 limit. See the [runbook](RUNBOOK.md#measure-physical-exploration-responsiveness)
 for the timing fields and bag topics.
+
+Only the powered physical evaluator uses a shared inflated obstacle map
+and combines reachability and path distances into one flood-fill.
+It looks for each goal only in its existing search disk and reuses disk
+offsets for inflation and information gain. The existing candidate
+selection, scoring, tie-breakers and planner validation carry over.

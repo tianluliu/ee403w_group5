@@ -433,5 +433,57 @@ class FrontierRankingTests(unittest.TestCase):
         )
 
 
+class PhysicalFrontierEvaluationTests(unittest.TestCase):
+    def test_row_inflation_matches_reference_on_edges_and_mixed_occupancy(self):
+        from random import Random
+        from lidar_robot.exploration import _physical_blocked, inflated_obstacle_cells
+
+        random = Random(403)
+        for width, height in ((1, 7), (8, 1), (30, 18)):
+            grid = GridMap(width, height, tuple(random.choices([-1, 0, 19, 21, 100],
+                                                              k=width * height)), 0.07)
+            for radius in (0.0, 0.07, 0.14, 0.303):
+                with self.subTest(width=width, height=height, radius=radius):
+                    self.assertEqual(_physical_blocked(grid, radius),
+                                     inflated_obstacle_cells(grid, radius))
+
+    def test_shared_evaluation_matches_default_clusters_goals_and_scores(self):
+        from lidar_robot.exploration import evaluate_physical_frontiers
+
+        width, height = 70, 60
+        data = [0] * (width * height)
+        for y in range(height):
+            for x in range(width):
+                if x in (0, width - 1) or y in (0, height - 1):
+                    data[y * width + x] = 100
+                if (18 <= x < 24 and 20 <= y < 26) or (42 <= x < 46 and 36 <= y < 42):
+                    data[y * width + x] = -1
+                if 28 <= x < 35 and 13 <= y < 19:
+                    data[y * width + x] = 80
+        grid = GridMap(width, height, tuple(data))
+        for start, clearance in (((10, 10), 0.0), ((10, 10), 0.303), ((0, 0), 0.303)):
+            with self.subTest(start=start, clearance=clearance):
+                stages = []
+
+                def stage(name, work, *args, **kwargs):
+                    stages.append(name)
+                    return work(*args, **kwargs)
+
+                expected_clusters = find_frontier_clusters(grid, start, clearance_m=clearance,
+                                                          min_cluster_size=5)
+                expected_ranked = rank_frontiers(grid, start, expected_clusters, clearance_m=clearance)
+                clusters, ranked = evaluate_physical_frontiers(
+                    grid, start, clearance_m=clearance, min_cluster_size=5,
+                    standoff_m=0.20, information_radius_m=0.50, stage=stage,
+                )
+                if start == (10, 10):
+                    self.assertEqual(len(clusters), 2)
+                self.assertEqual(clusters, expected_clusters)
+                self.assertEqual(ranked, expected_ranked)
+                self.assertEqual(stages, ["obstacle_inflation", "reachability_and_distances",
+                                          "frontier_cells", "frontier_clustering",
+                                          "goal_generation", "ranking"])
+
+
 if __name__ == "__main__":
     unittest.main()

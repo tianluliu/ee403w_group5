@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from functools import lru_cache
 import math
 from typing import Iterable
 
@@ -165,6 +166,10 @@ def find_frontier_cells(
         clearance_m=clearance_m,
     )
 
+    return _frontiers_from_reachable(grid, reachable)
+
+
+def _frontiers_from_reachable(grid, reachable):
     frontiers: set[tuple[int, int]] = set()
 
     for x, y in reachable:
@@ -331,6 +336,13 @@ def choose_frontier_goal(
     point.
     """
 
+    return _choose_frontier_goal(
+        grid, cluster, standoff_m,
+        lambda: reachable_free_cells(grid, start, clearance_m=clearance_m),
+    )
+
+
+def _choose_frontier_goal(grid, cluster, standoff_m, reachable_cells, *, local_search=False):
     if standoff_m < 0.0:
         raise ValueError("standoff_m must be non-negative")
 
@@ -374,11 +386,7 @@ def choose_frontier_goal(
     desired_x = frontier_x - unit_x * standoff_cells
     desired_y = frontier_y - unit_y * standoff_cells
 
-    reachable = reachable_free_cells(
-        grid,
-        start,
-        clearance_m=clearance_m,
-    )
+    reachable = reachable_cells()
 
     if not reachable:
         raise ValueError("robot has no reachable free cells")
@@ -388,13 +396,20 @@ def choose_frontier_goal(
     search_radius_m = max(0.50, standoff_m + 0.25)
     search_radius_cells = search_radius_m / grid.resolution_m
 
+    nearby: Iterable[tuple[int, int]] = reachable
+    if local_search:
+        # The exact disk test below still determines membership. The box
+        # avoids scanning the full reachable map for each frontier.
+        x_min = max(0, math.floor(frontier_x - search_radius_cells))
+        x_max = min(grid.width - 1, math.ceil(frontier_x + search_radius_cells))
+        y_min = max(0, math.floor(frontier_y - search_radius_cells))
+        y_max = min(grid.height - 1, math.ceil(frontier_y + search_radius_cells))
+        nearby = ((x, y) for y in range(y_min, y_max + 1)
+                  for x in range(x_min, x_max + 1) if (x, y) in reachable)
     candidates = [
         cell
-        for cell in reachable
-        if math.hypot(
-            cell[0] - frontier_x,
-            cell[1] - frontier_y,
-        ) <= search_radius_cells
+        for cell in nearby
+        if math.hypot(cell[0] - frontier_x, cell[1] - frontier_y) <= search_radius_cells
     ]
 
     if not candidates:
@@ -585,6 +600,10 @@ def rank_frontiers(
             )
         )
 
+    return _sort_ranked_frontiers(ranked)
+
+
+def _sort_ranked_frontiers(ranked):
     ranked.sort(
         key=lambda item: (
             -item.score,
@@ -596,3 +615,123 @@ def rank_frontiers(
     )
 
     return tuple(ranked)
+
+@lru_cache(maxsize=16)
+def _disk_offsets(radius_m, resolution_m, tolerance_m=0.0):
+    radius_cells = math.ceil(radius_m / resolution_m)
+    return tuple((dx, dy) for dy in range(-radius_cells, radius_cells + 1)
+                 for dx in range(-radius_cells, radius_cells + 1)
+                 if math.hypot(dx, dy) * resolution_m <= radius_m + tolerance_m)
+
+
+def _physical_blocked(grid, clearance_m):
+    if clearance_m < 0.0:
+        raise ValueError("clearance_m must be non-negative")
+    if clearance_m == 0.0:
+        return set()
+    row_radii = {}
+    for dx, dy in _disk_offsets(clearance_m, grid.resolution_m, 1e-12):
+        row_radii[dy] = dx  # Offsets are ordered left to right for each row.
+
+    width, height = grid.width, grid.height
+    intervals = [[] for _ in range(height)]
+    for y in range(height):
+        # Expand each contiguous obstacle run once per disk row.
+        start = None
+        row = grid.data[y * width:(y + 1) * width]
+        for x, value in enumerate((*row, UNKNOWN)):
+            if value != UNKNOWN and value > grid.free_threshold:
+                if start is None:
+                    start = x
+            elif start is not None:
+                for dy, radius in row_radii.items():
+                    if 0 <= y + dy < height:
+                        intervals[y + dy].append((max(0, start - radius), min(width, x + radius)))
+                start = None
+
+    blocked = set()
+    for y, spans in enumerate(intervals):
+        right = 0
+        for start, end in sorted(spans):
+            # Earlier spans already contributed every cell below right that
+            # overlaps this span.
+            blocked.update((x, y) for x in range(max(start, right), end))
+            right = max(right, end)
+    return blocked
+
+
+def _physical_distances(grid, start, blocked):
+    if not grid.in_bounds(*start):
+        raise ValueError("robot start cell is outside the map")
+    if start in blocked or not grid.is_free(*start):
+        return {}
+    distances = {start: 0}
+    queue = deque([start])
+    data, width, height = grid.data, grid.width, grid.height
+    while queue:
+        cell = queue.popleft()
+        distance = distances[cell] + 1
+        for x, y in _neighbors4(*cell):
+            neighbor = (x, y)
+            if (neighbor in distances or neighbor in blocked
+                    or not (0 <= x < width and 0 <= y < height)):
+                continue
+            value = data[y * width + x]
+            if value != UNKNOWN and value <= grid.free_threshold:
+                distances[neighbor] = distance
+                queue.append(neighbor)
+    return distances
+
+
+def _physical_frontiers(grid, reachable):
+    data, width, height = grid.data, grid.width, grid.height
+    frontiers = set()
+    for x, y in reachable:
+        index = y * width + x
+        if ((x > 0 and data[index - 1] == UNKNOWN)
+                or (x + 1 < width and data[index + 1] == UNKNOWN)
+                or (y > 0 and data[index - width] == UNKNOWN)
+                or (y + 1 < height and data[index + width] == UNKNOWN)):
+            frontiers.add((x, y))
+    return frontiers
+
+
+def _physical_information_gain(grid, cluster, offsets):
+    data, width, height = grid.data, grid.width, grid.height
+    unknown = set()
+    for fx, fy in cluster.cells:
+        for dx, dy in offsets:
+            x, y = fx + dx, fy + dy
+            if 0 <= x < width and 0 <= y < height and data[y * width + x] == UNKNOWN:
+                unknown.add((x, y))
+    return len(unknown)
+
+
+def evaluate_physical_frontiers(grid, start, *, clearance_m, min_cluster_size,
+                                standoff_m, information_radius_m, stage):
+    """Evaluate one physical map with a single inflation and distance flood-fill."""
+    blocked = stage("obstacle_inflation", _physical_blocked, grid, clearance_m)
+    distances = stage("reachability_and_distances", _physical_distances, grid, start, blocked)
+    frontiers = stage("frontier_cells", _physical_frontiers, grid, distances)
+    clusters = stage("frontier_clustering", cluster_frontier_cells, frontiers,
+                     min_cluster_size=min_cluster_size)
+
+    def make_goals():
+        return [_choose_frontier_goal(grid, cluster, standoff_m, lambda: distances,
+                                      local_search=True) for cluster in clusters]
+
+    def rank_goals(goals):
+        if not goals:
+            return ()
+        if information_radius_m <= 0.0:
+            raise ValueError("radius_m must be positive")
+        offsets = _disk_offsets(information_radius_m, grid.resolution_m)
+        ranked = []
+        for cluster, goal in zip(clusters, goals):
+            distance = distances[goal.cell] * grid.resolution_m
+            gain = _physical_information_gain(grid, cluster, offsets)
+            ranked.append(RankedFrontier(goal, gain / (distance + 0.25), distance, gain))
+        return _sort_ranked_frontiers(ranked)
+
+    goals = stage("goal_generation", make_goals)
+    return clusters, stage("ranking", rank_goals, goals)
