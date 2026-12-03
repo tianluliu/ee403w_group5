@@ -25,12 +25,14 @@ def _exploration_actions(context):
     parameters = {"autonomous": autonomous, "clearance_m": clearance, "use_sim_time": False}
     if autonomous:
         parameters.update(prepare_motion_service="/physical_base/prepare_autonomous_motion",
-                          stop_motion_service="/physical_base/stop")
+                          stop_motion_service="/physical_base/stop",
+                          physical_nav_manager="/lifecycle_manager_physical_navigation")
     explorer = Node(package="robot_explorer", executable="explorer_node", output="screen",
                     parameters=[parameters])
     actions = [
         include("robot_bringup", "physical_nav.launch.py", config_path=path,
-                enable_motion=str(motion).lower(), manual_slam_validated=str(manual_validated).lower()),
+                enable_motion=str(motion).lower(), manual_slam_validated=str(manual_validated).lower(),
+                navigation_autostart=str(not autonomous).lower()),
         explorer,
     ]
     if autonomous:

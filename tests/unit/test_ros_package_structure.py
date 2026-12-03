@@ -647,16 +647,17 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         from lidar_robot.config import load_config
 
         config = load_config(REPO_ROOT / "config/robot.toml")
-        env = self.launch(dict(enable_motion="false", autonomous="false", manual_slam_validated="false"),
+        env = self.launch(dict(enable_motion="false", autonomous="false", manual_slam_validated="false", navigation_autostart="true"),
                           config)
         env["_exploration_actions"](None)
         env["include"].assert_called_once_with("robot_bringup", "physical_nav.launch.py",
                                                config_path="robot.toml", enable_motion="false",
-                                               manual_slam_validated="false")
+                                               manual_slam_validated="false", navigation_autostart="true")
         params = env["Node"].call_args.kwargs["parameters"][0]
         self.assertFalse(params["autonomous"])
         self.assertNotIn("prepare_motion_service", params)
         self.assertNotIn("stop_motion_service", params)
+        self.assertNotIn("physical_nav_manager", params)
 
     def test_powered_exploration_requires_all_opt_ins_and_routes_through_nav(self):
         from dataclasses import replace
@@ -679,11 +680,12 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         env["_exploration_actions"](None)
         env["include"].assert_called_once_with("robot_bringup", "physical_nav.launch.py",
                                                config_path="robot.toml", enable_motion="true",
-                                               manual_slam_validated="true")
+                                               manual_slam_validated="true", navigation_autostart="false")
         params = env["Node"].call_args.kwargs["parameters"][0]
         self.assertTrue(params["autonomous"])
         self.assertEqual(params["prepare_motion_service"], "/physical_base/prepare_autonomous_motion")
         self.assertEqual(params["stop_motion_service"], "/physical_base/stop")
+        self.assertEqual(params["physical_nav_manager"], "/lifecycle_manager_physical_navigation")
         self.assertAlmostEqual(params["clearance_m"], 0.302842712)
         env["OnProcessExit"].assert_called_once()
 

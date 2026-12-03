@@ -147,6 +147,15 @@ class OdometryTests(unittest.TestCase):
         p = self.update((1 << 31) - 1, -(1 << 31), 10, 120)
         self.assertEqual((p.left_delta, p.right_delta), (1, 1))
 
+    def test_stationary_samples_keep_producing_origin_and_zero_velocity(self):
+        for stamp in (100, 133, 166, 199, 232):
+            with self.subTest(stamp=stamp):
+                pose = self.update(1234, -4321, stamp, stamp)
+                self.assertIsNotNone(pose)
+                self.assertEqual((pose.x, pose.y, pose.yaw), (0, 0, 0))
+                self.assertEqual((pose.left_delta, pose.right_delta), (0, 0))
+                self.assertEqual((pose.linear_mps, pose.angular_rps), (0, 0))
+
     def test_reset_and_excessive_gap_do_not_create_pose_jump(self):
         self.update(500, 500, 22200, 200)
         with self.assertRaisesRegex(ValueError, "discontinuity"):

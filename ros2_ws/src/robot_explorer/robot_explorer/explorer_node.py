@@ -211,6 +211,18 @@ class ExplorerNode(Node):
             self,
         )
 
+        manager = self.declare_parameter("physical_nav_manager", "").value
+        self._physical_readiness = None
+        if manager:
+            if self._prepare_client is None:
+                raise ValueError("physical_nav_manager requires autonomous motion services")
+            from .physical_readiness import PhysicalReadiness
+            self._physical_readiness = PhysicalReadiness(
+                self, self._tf_buffer, manager,
+                lambda: self._map is not None and self._map.header.frame_id == "map"
+                and self._map.info.width > 0 and self._map.info.height > 0,
+            )
+
         self._path_client = ActionClient(
             self,
             ComputePathToPose,
@@ -269,6 +281,8 @@ class ExplorerNode(Node):
         )
 
         mode = "AUTONOMOUS" if self._autonomous else "DRY-RUN"
+        if self._physical_readiness is not None:
+            mode = "PHYSICAL STARTUP"
 
         self.get_logger().info(
             f"Explorer ready in {mode} mode; "
@@ -477,6 +491,9 @@ class ExplorerNode(Node):
         self._candidate_pose = None
         self._candidate_count = 0
 
+    def _physical_graph_ready(self) -> bool:
+        return self._physical_readiness is None or self._physical_readiness.ready
+
     def _evaluate(self) -> None:
         if self._state == self.COMPLETE:
             return
@@ -485,7 +502,7 @@ class ExplorerNode(Node):
                 self._request_motion(self._stop_client, self._on_completion_stop)
             return
 
-        if self._motion_request is not None:
+        if self._motion_request is not None or not self._physical_graph_ready():
             return
 
         if self._state in (
@@ -827,6 +844,8 @@ class ExplorerNode(Node):
 
         if self._prepare_client is None:
             self._start_navigation()
+        elif not self._physical_graph_ready():
+            self._fail_latched_goal("physical graph is not ready")
         elif self._nav_client.server_is_ready():
             self._request_motion(self._prepare_client, self._on_motion_prepared)
         else:
@@ -899,6 +918,10 @@ class ExplorerNode(Node):
 
     def _start_navigation(self) -> None:
         if self._shutting_down:
+            return
+        if not self._physical_graph_ready():
+            self._revoke_prepared_motion()
+            self._fail_latched_goal("physical graph lost readiness before navigation")
             return
         if self._latched_goal is None:
             self._set_state(self.SEARCHING, "no_latched_goal")

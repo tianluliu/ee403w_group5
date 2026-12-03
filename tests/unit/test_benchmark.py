@@ -74,7 +74,8 @@ class SupervisorObservationTests(unittest.TestCase):
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef))
         selected = {"_handle_no_usable_frontiers", "_observe", "finish_benchmark", "_set_state", "_evaluate_timed", "_publish_completion",
                     "_on_path_result", "_request_motion", "_poll_motion_request",
-                    "_on_motion_prepared", "_on_completion_stop", "_revoke_prepared_motion"}
+                    "_on_motion_prepared", "_on_completion_stop", "_revoke_prepared_motion",
+                    "_physical_graph_ready", "_evaluate", "_start_navigation"}
         cls.body = [n for n in cls.body if isinstance(n, ast.Assign)
                     or isinstance(n, ast.FunctionDef) and n.name in selected]
         cls.bases = []
@@ -91,6 +92,7 @@ class SupervisorObservationTests(unittest.TestCase):
         node._benchmark = None
         node._stop_client = node._prepare_client = node._motion_request = None
         node._shutting_down = False
+        node._physical_readiness = None
         node._nav_client = Mock()
         node._nav_client.server_is_ready.return_value = True
         node._reset_candidate = Mock()
@@ -195,6 +197,24 @@ class PhysicalExplorerServiceTests(unittest.TestCase):
             node._poll_motion_request()
             self.assertEqual(node._start_navigation.call_count, expected)
         self.assertEqual(node._prepare_client.call_async.call_count, 2)
+
+    def test_missing_full_tf_blocks_evaluation_and_navigation(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        node = self.node()
+        node._physical_readiness = SimpleNamespace(ready=False)
+        node._prepare_client = Mock()
+        node._nav_client = Mock()
+        node._fail_latched_goal = Mock()
+        node._revoke_prepared_motion = Mock()
+
+        node._evaluate()  # No map/TF state is accessed while waiting.
+        self.validated_path(node)
+        node._start_navigation()  # Also covers losing readiness after a successful prepare.
+        node._prepare_client.call_async.assert_not_called()
+        node._nav_client.send_goal_async.assert_not_called()
+        node._revoke_prepared_motion.assert_called_once()
 
     def test_preparation_rejection_never_sends_navigation(self):
         from concurrent.futures import Future

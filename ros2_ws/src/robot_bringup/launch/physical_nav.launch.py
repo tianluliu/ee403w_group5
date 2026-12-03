@@ -10,5 +10,6 @@ def generate_launch_description():
     return LaunchDescription([
         config_argument(), motion_argument(),
         DeclareLaunchArgument("manual_slam_validated", default_value="false", choices=["false", "true"]),
+        DeclareLaunchArgument("navigation_autostart", default_value="true", choices=["false", "true"]),
         OpaqueFunction(function=navigation_actions),
     ])

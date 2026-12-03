@@ -111,14 +111,15 @@ def navigation_actions(context):
         },
         convert_types=True,
     )
+    autostart = LaunchConfiguration("navigation_autostart").perform(context) == "true"
     return [
         include("robot_bringup", "physical_slam.launch.py",
                 config_path=path, enable_motion=LaunchConfiguration("enable_motion")),
-        *nav2_actions(parameters),
+        *nav2_actions(parameters, autostart=autostart),
     ]
 
 
-def nav2_actions(parameters):
+def nav2_actions(parameters, *, autostart=True):
     # Only launch the navigation servers that have a defined route through
     # velocity smoothing and collision monitoring. There are no docking clients.
     servers = (
@@ -136,5 +137,5 @@ def nav2_actions(parameters):
           for package, name, remappings in servers],
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager",
              name="lifecycle_manager_physical_navigation", output="screen",
-             parameters=[{"autostart": True, "node_names": [name for _, name, _ in servers]}]),
+             parameters=[{"autostart": autostart, "node_names": [name for _, name, _ in servers]}]),
     ]

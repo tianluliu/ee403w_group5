@@ -62,7 +62,7 @@ class PhysicalBaseWiringTests(unittest.TestCase):
         self.assertTrue(service.wait_for_service(timeout_sec=5.0))
         future = service.call_async(Trigger.Request())
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and not (data and odom and transforms and future.done()):
+        while time.monotonic() < deadline and not (data and len(odom) >= 4 and len(transforms) >= 4 and future.done()):
             executor.spin_once(timeout_sec=0.1)
         self.assertTrue(data and odom and transforms and future.done())
         self.assertFalse(data[-1]["motion_enabled"])
@@ -70,6 +70,14 @@ class PhysicalBaseWiringTests(unittest.TestCase):
         self.assertEqual((odom[-1].header.frame_id, odom[-1].child_frame_id), ("odom", "base_link"))
         self.assertTrue(any(t.header.frame_id == "odom" and t.child_frame_id == "base_link"
                             for t in transforms))
+        tf = [t for t in transforms if t.header.frame_id == "odom" and t.child_frame_id == "base_link"]
+        self.assertGreaterEqual(len(odom), 4)
+        self.assertGreaterEqual(len(tf), 4)
+        for messages in (odom, tf):
+            stamps = [(msg.header.stamp.sec, msg.header.stamp.nanosec) for msg in messages]
+            self.assertTrue(all(a < b for a, b in zip(stamps, stamps[1:])))
+        self.assertTrue(all(msg.pose.pose.position.x == 0 and msg.pose.pose.position.y == 0
+                            and msg.pose.pose.orientation.w == 1 for msg in odom))
         self.assertTrue(future.result().success)
         self.assertFalse({"ARM", "DRV"} & {protocol.decode(frame).cmd for frame in link.write_log})
 

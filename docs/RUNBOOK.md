@@ -698,21 +698,23 @@ ros2 launch robot_bringup physical_explore.launch.py \
   enable_motion:=true manual_slam_validated:=true autonomous:=true
 ```
 
-Expect a `uno-1.1` capability `03`, DISARMED startup, the real C1 scan,
-active Nav2 controllers and collision monitor, and `Explorer ready in
-AUTONOMOUS mode`. For each frontier expect `Path validated`, `Physical
-motion prepared for frontier goal`, and then `Autonomous navigation goal
-accepted`. A preparation failure suppresses the frontier and sends no goal.
-A fresh zero during motion should show zero applied duty and an
-active, ARMED session. Nav2 can continue the same goal after a pause
-with fresh nonzero commands. Stale or invalid input still disarms.
-An operator STOP or watchdog hold blocks autonomous preparation. After
-an operator STOP, stop the launch before starting a new trial.
+Expect `uno-1.1` capability `03`, DISARMED startup, the real C1 scan,
+and `Waiting for physical readiness` as the graph starts. Once the
+sensor/TF chain and SLAM map qualify, expect
+`Physical scan, odom and SLAM TF ready; activating Nav2`. Frontier
+processing starts only when `Physical graph ready` reports scan, odom,
+both local edges, SLAM map and TF, and Nav2 active.
 
-Before the retry, check the two active costmaps report 0.35 m inflation.
-The temporary footprint and padding stay as configured. Save the
-collision-monitor and physical-base topics on the run so a repeated
-progress abort can be compared against the actual command and MCU state.
+For each frontier expect `Path validated`, `Physical motion prepared
+for frontier goal`, and then `Autonomous navigation goal accepted`.
+Preparation failure suppresses the frontier and sends no goal. A fresh
+zero during motion should show zero applied duty and an active, ARMED
+session. Nav2 can continue the same goal after a pause with fresh nonzero
+commands. Stale or invalid input still disarms. An operator STOP or
+watchdog hold blocks autonomous preparation.
+
+Before another run, check that both costmaps still report 0.35 m inflation
+and only the collision monitor publishes `/cmd_vel`.
 
 ```bash
 ros2 param get /local_costmap/local_costmap inflation_layer.inflation_radius
@@ -755,3 +757,50 @@ At autonomous completion expect `Physical STOP/DISARM confirmed` before
 and DISARMED in the base diagnostics. If a shutdown interrupts ROS service
 delivery, the physical launch also shuts down the base, which sends
 best-effort STOP/DISARM on close. The Uno remains the independent backstop.
+
+#### Physical startup timing and load
+
+Run the following in separate sourced terminals. Start these immediately
+after launch so the capture includes the time before Nav2 activates and
+the full-load navigation phase.
+
+```bash
+ros2 topic echo /physical/timing --field data
+ros2 topic echo /scan --once --field header --qos-reliability best_effort
+ros2 topic echo /odom --once --field header
+ros2 run tf2_ros tf2_echo odom base_link
+ros2 run tf2_ros tf2_echo base_link laser
+ros2 run tf2_ros tf2_echo map odom
+ros2 run tf2_ros tf2_echo map base_link
+ros2 service call /lifecycle_manager_physical_navigation/is_active std_srvs/srv/Trigger '{}'
+```
+
+`map -> base_link` is the composed result. The static laser mount may
+show stamp zero for a latest lookup and is valid at all times. The
+timing topic gives raw ROS-now, scan, odom and TF stamps, message age at
+receipt, last receipt intervals, the driver-reported `scan_time`, and
+TF lookup success or errors at the exact scan stamp. Positive
+`latest_dynamic_tf_minus_scan_s` means the latest dynamic TF is newer
+than the scan. A newer latest stamp is harmless if the scan-time lookup
+succeeds. An out-the-back error distinguishes a stamp older than the
+retained history from a still-disconnected tree.
+
+Capture CPU and load alongside the timing stream.
+
+```bash
+run_dir="$HOME/rover-runs/physical-tf-rerun"
+mkdir -p "$run_dir"
+top -b -d 1 -w 160 > "$run_dir/cpu.txt"
+# In another sourced terminal
+ros2 topic echo /physical/timing --field data | tee "$run_dir/timing.txt"
+```
+
+Set `run_dir` in both terminals. Compare `driver_scan_time_s`,
+`message_age_at_receipt_s`, and `receipt_period_s` before activation and
+while driving, along with CPU usage and the TF errors. In the pinned C1
+driver, `scan_time` is the elapsed blocking acquisition interval and the
+header is the call's start time. The scan age alone does not measure CPU
+overload. If the local scan-time lookup fails, resolve that first. If it
+stays healthy while outgoing `map -> odom` consistently lags under full
+load, use that evidence to evaluate a physical-only SLAM restamp trial.
+The current rerun retains `restamp_tf: false` and the original scan stamps.

@@ -168,6 +168,30 @@ armed at zero duty during fresh zero commands and sets physical costmap
 inflation to 0.35 m. Stale or invalid input and emergency STOP still
 disarm. The physical rerun and obstacle avoidance remain unverified.
 
+### Physical scan/TF startup investigation
+
+In the next autonomous trial the rover stayed stationary. The Pi logs
+showed an unconnected map chain, SLAM scan-filter drops, and costmap
+out-the-back TF errors. One correlated log/scan pair was 0.399 s apart.
+That is header-to-consumer age, which can include acquisition, transport,
+queueing, and scheduling. It does not identify an offending TF edge or
+establish CPU saturation.
+
+Stationary encoder samples with advancing uptime already produce
+`/odom` and `odom -> base_link` at the 33 ms poll cadence. Both share
+the same host ROS timestamp per sample. Duplicate MCU uptime skips a sample, and a serial or odometry fault
+inhibits publication. The physical
+launch now starts Nav2's lifecycle only after usable scan-time local
+TF and SLAM map/TF are present, and the explorer waits for Nav2 active
+before planning or preparing. `/physical/timing` records exact stamp
+relationships. Runtime and full-load timing comparison remain pending
+on the Pi.
+
+Physical SLAM and the C1 driver retain their existing timestamps and
+parameters. SLAM Toolbox filters incoming scans in `odom` first.
+`restamp_tf` only changes the timestamp of the outgoing `map -> odom`
+broadcast; it cannot repair missing input TF history.
+
 ## Demo-only work
 
 A local RF2O handheld-LiDAR workspace may exist under `~/handheld_lidar_demo`. It is not part of the production architecture unless explicitly adopted.
