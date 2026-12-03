@@ -1292,3 +1292,122 @@ autonomous launch, place the rover at the new starting pose, then restart
 physical SLAM and autonomous exploration. If the rover was relocated
 before shutdown, exclude data after the relocation from
 collision-navigation validation.
+
+### Consolidated geometry deployment calibration
+
+Keep the default launch profile until all checks below pass. Reuse the
+90 mm wheel diameter, 348.8 mm wheel-center track, provisional 127 mm C1
+height, zero horizontal offsets and nominal 8400 counts/rev. Record the
+full rigid outline relative to the driven axle, including the caster's
+full swivel and tire protrusions. Use signed rear/right (negative) and
+front/left (positive) distances in metres.
+
+1. **Unpowered geometry and scan tests.** Run `./scripts/test.sh all` with
+   motor power disconnected, and complete the STOP/watchdog bench
+   sequence before any loaded pulse. Start `physical_hardware.launch.py
+   enable_motion:=false` and place a single target at a time at measured
+   forward, rear, left and right coordinates relative to the axle.
+   For each position, record at least 10 scans, with the corresponding
+   signed coordinates in the run notes.
+
+   ```bash
+   ros2 bag record -o "$HOME/rover-runs/target-front" --topics /scan /tf_static
+   # Example for a target actually measured at x=0.60 m, y=0.
+   python3 scripts/calibrate_physical.py target "$HOME/rover-runs/target-front" 0.60 0.0
+   ```
+
+   Require at least 90% matches within the set tolerance for each
+   observation, correct directions, and verified recovery-sector
+   coverage. This checks alignment with the existing near-zero planar
+   mount. Verify occlusion and minimum detectable obstacle height
+   physically. Do not mark coverage verified based on four returns alone.
+
+2. **Supervised loaded calibration.** Use a clear lane, a second operator
+   at the hardware disconnect, and the local powered TOML. Start physical
+   navigation without exploration or recovery goals. Do not set the
+   geometry-deployment variable in this session.
+
+   ```bash
+   unset EE403W_VALIDATED_GEOMETRY_FILE
+   EE403W_PHYSICAL_MOTION_TRACE=1 ros2 launch robot_bringup physical_nav.launch.py \
+     config_path:="$HOME/.config/ee403w/robot-autonomous.toml" \
+     enable_motion:=true manual_slam_validated:=true
+   ```
+
+   Confirm Collision Monitor is active, is the sole publisher of
+   `/cmd_vel`, and no Nav2 action is active. Keep the STOP service ready
+   in a separate terminal. Record one bag per pulse, with a new directory
+   and clear travel space for each pulse. This example is for a forward
+   pulse. Use the same procedure with negative x for reverse, positive z
+   for left and negative z for right. Start below the caps and repeat at
+   increasing measured commands through the normal operating range.
+   Never exceed +0.05/−0.04 m/s or ±0.4 rad/s.
+
+   ```bash
+   ros2 bag record -o "$HOME/rover-runs/cal-forward-01" --topics \
+     /cmd_vel_nav /cmd_vel_smoothed /cmd_vel /physical/motion_trace \
+     /physical/encoders /odom /scan /tf /tf_static /collision_monitor_state /rosout
+   ```
+
+   In a second sourced terminal, use Bash and approve each run explicitly.
+   To cancel, press Ctrl-C or use the ready STOP service and physical
+   disconnect. The pulse is bounded and the velocity watchdog stays active.
+
+   ```bash
+   (
+     set -e
+     read -r -p 'Type AUTHORIZE with the lane clear and the STOP operator ready: ' approval
+     [[ "$approval" == AUTHORIZE ]]
+     trap 'ros2 service call /physical_base/stop std_srvs/srv/Trigger "{}"' EXIT
+     trap 'exit 130' INT TERM
+     ros2 service call /physical_base/prepare_motion std_srvs/srv/Trigger '{}' | tee /tmp/ee403w-prepare.txt
+     grep -Eq 'success=True|success: true|success=true' /tmp/ee403w-prepare.txt
+     ros2 topic pub --times 10 -r 10 /cmd_vel_nav geometry_msgs/msg/TwistStamped \
+       '{header: {stamp: now, frame_id: base_link}, twist: {linear: {x: 0.025}}}'
+     ros2 topic pub --times 8 -r 10 /cmd_vel_nav geometry_msgs/msg/TwistStamped \
+       '{header: {stamp: now, frame_id: base_link}}'
+   )
+   ```
+
+   Keep recording through the stop. Analyze each bag with
+   `python3 scripts/calibrate_physical.py pulse BAG forward` (or
+   `reverse`, `left`, `right`). The JSON reports onset duty, median
+   wheel/linear/angular velocities, command-to-ACK and motion times,
+   and the stopping displacement/yaw. Stop timing uses the recorder's
+   final-zero receipt because the smoother can reuse a header timestamp.
+   Measure several clean repetitions, including the maximum operating
+   speeds and loads. Take conservative maxima plus uncertainty, not the
+   smallest observed result. Compare wheel medians for asymmetry and
+   bracket breakaway with both moving and nonmoving command levels.
+   A missing command, no sustained movement, or a missing stop tail
+   fails the pulse analysis. Confirm STOP/DISARM and no watchdog fault.
+
+3. **Approve a local profile after validation.** Write a JSON object to
+   `$HOME/.config/ee403w/validated-geometry.json` with numeric fields
+   `rear`, `front`, `right`, `left`, `margin`, `forward_stop_m`,
+   `reverse_stop_m`, `left_stop_rad`, and `right_stop_rad`. Use a positive
+   margin for measurement uncertainty, TF/scan age, and unmodeled lag.
+   Set `evidence` to the recorded trial IDs. Mark these flags true only
+   after each corresponding physical check passes:
+   `laser_targets_verified`, `unobstructed_recovery_coverage_verified`,
+   `loaded_stopping_verified`, `stop_and_watchdogs_verified`,
+   `motor_free_pipeline_verified`, and finally `deployment_approved`.
+   The forward stopping envelope must fit the current forward HardStop
+   or launch rejects the profile. The geometry selector may reject
+   additional maneuvers and never bypasses the monitor.
+
+   ```bash
+   export EE403W_VALIDATED_GEOMETRY_FILE="$HOME/.config/ee403w/validated-geometry.json"
+   export EE403W_PHYSICAL_MOTION_TRACE=1
+   ros2 launch robot_bringup physical_explore.launch.py \
+     config_path:="$HOME/.config/ee403w/robot-autonomous.toml" \
+     enable_motion:=true manual_slam_validated:=true autonomous:=true
+   ```
+
+   Use the contact-audit recording block above. Verify the measured
+   footprint in both costmaps, correct final direction, measured motion
+   and successful replanning for a clear escape. Then verify shorter
+   retreat, each viable turn direction, blocked rear, stale data, and
+   no escape/TRAPPED in controlled trials. The installed monitor may
+   still conservatively block a candidate outside the measured sweep.
+   Preserve that result as evidence before any geometry revision.
