@@ -18,7 +18,7 @@ from tf2_ros import TransformBroadcaster
 
 from lidar_robot import protocol
 from lidar_robot.autonomous_lease import AutonomousLease
-from lidar_robot.bridge import BridgeError, MotorBridge
+from lidar_robot.bridge import BridgeError, EncoderTimeout, MotorBridge
 from lidar_robot.clock import SystemClock
 from lidar_robot.config import load_config
 from lidar_robot.kinematics import Twist
@@ -28,6 +28,10 @@ from lidar_robot.transport import SerialTransport
 
 
 class PhysicalBase(Node):
+    # One quiet miss may recover on the next 33 ms poll. The deadline includes
+    # the unsuccessful request, STOP, and the returning ENC transaction.
+    ENCODER_RECOVERY_MS = 150
+
     def __init__(self):
         super().__init__("physical_base")
         path = self.declare_parameter("config_path", "").value
@@ -46,6 +50,14 @@ class PhysicalBase(Node):
         self._cfg = cfg
         self._bridge_clock = SystemClock()
         self._steady = Clock(clock_type=ClockType.STEADY_TIME)
+        self._encoder_hold_since_ms = None
+        self._encoder_timeouts = 0
+        self._last_encoder_poll_ms = None
+        self._encoder_poll_gap_ms = None
+        self._max_encoder_poll_gap_ms = 0
+        self._encoder_request_ms = None
+        self._max_encoder_request_ms = 0
+        self._last_odom_ms = None
         self._sample = None
         self._status = None
         self._fault = None
@@ -109,7 +121,8 @@ class PhysicalBase(Node):
             self._invalidate_authorization("invalid_cmd_vel", preserve_hold=True)
             self._session.update(None)
             return
-        self._last_command = (Twist(v, w), stamp_ns, self._bridge_clock.now_ms())
+        if self._encoder_hold_since_ms is None:
+            self._last_command = (Twist(v, w), stamp_ns, self._bridge_clock.now_ms())
 
     def _current_command(self):
         if self._last_command is None:
@@ -182,22 +195,66 @@ class PhysicalBase(Node):
         if self._fault:
             return
         try:
-            self._sample = self._bridge.read_encoders()
+            started = self._bridge_clock.now_ms()
+            held_since = self._encoder_hold_since_ms
+            if held_since is not None and started - held_since >= self.ENCODER_RECOVERY_MS:
+                raise BridgeError("ENC recovery exceeded its deadline")
+            if self._last_encoder_poll_ms is not None:
+                self._encoder_poll_gap_ms = started - self._last_encoder_poll_ms
+                self._max_encoder_poll_gap_ms = max(
+                    self._max_encoder_poll_gap_ms, self._encoder_poll_gap_ms)
+            self._last_encoder_poll_ms = started
+            try:
+                try:
+                    sample = self._bridge.read_encoders()
+                finally:
+                    self._encoder_request_ms = self._bridge_clock.now_ms() - started
+                    self._max_encoder_request_ms = max(self._max_encoder_request_ms, self._encoder_request_ms)
+            except EncoderTimeout as exc:
+                self._hold_for_encoder_timeout(exc, started)
+                return
+
             stamp = self.get_clock().now()
             now = self._bridge_clock.now_ms()
-            if self._odometry is not None:
-                pose = self._odometry.update(self._sample, now)
-                if pose is not None:
-                    self._publish_odom(stamp.to_msg(), pose)
-            if self._sample.state == protocol.STATE_ARMED and not self._session.active:
+            if held_since is not None and now - held_since >= self.ENCODER_RECOVERY_MS:
+                raise BridgeError("ENC recovery exceeded its deadline")
+            if sample.state == protocol.STATE_ARMED and not self._session.active:
                 raise BridgeError("unexpected armed Uno outside a physical motion session")
-            if self._session.active and self._sample.state == protocol.STATE_DISARMED:
-                self._latch_fault(BridgeError("Uno unexpectedly DISARMED during motion (check watchdog/link)"))
-                return
+            if self._session.active and sample.state == protocol.STATE_DISARMED:
+                raise BridgeError("Uno unexpectedly DISARMED during motion (check watchdog/link)")
+            if self._odometry is not None:
+                pose = self._odometry.update(sample, now)
+                if pose is None:
+                    if self._motion:
+                        raise BridgeError("ENC sample did not advance odometry")
+                    return
+                self._publish_odom(stamp.to_msg(), pose)
+                self._last_odom_ms = now
+            self._sample = sample
+            if held_since is not None:
+                self._clear_commands()
+                self._encoder_hold_since_ms = None
+                self.get_logger().info("ENC telemetry recovered; waiting for fresh velocity")
             if self._motion and not self._operator_hold:
                 self._drive_tick(now)
         except (BridgeError, ValueError) as exc:
             self._latch_fault(exc)
+
+    def _hold_for_encoder_timeout(self, exc, started):
+        self._encoder_timeouts += 1
+        if self._encoder_hold_since_ms is not None:
+            raise BridgeError("consecutive ENC requests timed out") from exc
+        self._encoder_hold_since_ms = started
+        self._clear_commands()
+        now = self._bridge_clock.now_ms()
+        if self._expire_autonomous_lease(now):
+            return
+        if self._session.active:
+            if not self._bridge.stop(attempts=1) or self._bridge.mcu_state != protocol.STATE_ARMED:
+                raise BridgeError("encoder hold STOP not confirmed with Uno still ARMED") from exc
+        if self._bridge_clock.now_ms() - started >= self.ENCODER_RECOVERY_MS:
+            raise BridgeError("encoder hold exceeded its deadline") from exc
+        self.get_logger().warning("ENC reply missed; holding zero until fresh telemetry")
 
     def _expire_autonomous_lease(self, now):
         if not self._lease.expired(now):
@@ -234,6 +291,8 @@ class PhysicalBase(Node):
                 command,
                 still_fresh=lambda: (
                     (self._lease.token is None or self._lease_valid())
+                    and (command == Twist() or self._odometry is None or (
+                        self._bridge_clock.now_ms() - self._last_odom_ms < self.ENCODER_RECOVERY_MS))
                     and (self._current_command() == command or self._zero_due_to_stale_cmd)
                 ),
                 allow_stale_zero=self._lease_valid,
@@ -294,6 +353,13 @@ class PhysicalBase(Node):
             "session_revoke_reason": self._session_revoke_reason,
             "device": self._cfg.serial.arduino_port,
             "encoder_snapshot": asdict(self._sample),
+            "encoder_hold": self._encoder_hold_since_ms is not None,
+            "encoder_timeouts": self._encoder_timeouts,
+            "encoder_request_ms": self._encoder_request_ms,
+            "max_encoder_request_ms": self._max_encoder_request_ms,
+            "encoder_poll_gap_ms": self._encoder_poll_gap_ms,
+            "max_encoder_poll_gap_ms": self._max_encoder_poll_gap_ms,
+            "last_odom_age_ms": None if self._last_odom_ms is None else now - self._last_odom_ms,
             "odometry": asdict(self._odometry.pose) if self._odometry else None,
             "mcu_status": asdict(self._status),
             "serial_statistics": asdict(self._bridge.stats),

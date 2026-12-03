@@ -288,7 +288,18 @@ Collision Monitor. The initial retreat requests 0.15 m at 0.025 m/s
 with a 15 s timeout and requires odometric progress. The supplied run
 bag remains on the Pi at
 `/home/robot/rover-runs/obstacle-20261203-041745/bag`. Actual reverse
-recovery still needs Jazzy integration and a controlled powered trial.
+recovery still needs Jazzy integration.
+
+On `d75b2bf`, the operator confirmed that physical BackUp was selected.
+Runs showed SlowZone and reverse no-progress aborts, intermittent TF or
+invalid-source stops, and eventually a latched fault on a single missed
+ENC reply. The new serial policy stops on the first quiet timeout, waits
+for fresh feedback and velocity, and latches on a second miss or failed
+safety checks. ENC timing diagnostics can distinguish slow transactions
+from long intervals between poll callbacks. The reverse-duty and TF
+cause investigation needs the recorded bag and corresponding launch
+log. The existing recovery speed, slowdown ratios, behavior tree order
+and TF configuration remain in use.
 
 ## Demo-only work
 

@@ -1119,6 +1119,33 @@ ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
 ros2 bag info "$run_dir/bag"
 ```
 
+#### Diagnose an encoder hold and a stalled physical retreat
+
+Compare the three velocity topics during each `Physical BackUp started`
+to `Physical BackUp ended` interval. Record the monitor polygon, raw
+encoder deltas, Uno applied duties from `mcu_status`, and signed retreat
+from `/odom`. A steady -0.005 m/s final command with stationary encoders
+would support testing the loaded drivetrain's minimum starting duty.
+A zero final command or alternating zero and reverse calls for
+correlating HardStop, invalid-source and authorization events first.
+
+Add `/physical/timing` and `/rosout` to the BackUp capture above. Use
+`encoder_request_ms`, `encoder_poll_gap_ms`, `last_odom_age_ms` and their
+available maxima in `/physical/encoders` to compare transport delay
+with callback gaps. Compare scan-stamp coverage by odom TF separately
+from the Collision Monitor lookup. With base-shift correction Jazzy
+also requires odom TF at the monitor's command-processing time.
+Run the motor-disconnected graph with Foxglove closed first. Repeat
+with recording and then Foxglove enabled to isolate load effects.
+Preserve the same scan and TF clocks in each run.
+
+An isolated quiet ENC miss logs `ENC reply missed; holding zero until
+fresh telemetry`. A successful next poll within the recovery deadline
+logs `ENC telemetry recovered; waiting for fresh velocity`. Expect an
+odometry gap, then new odometry before new nonzero drive. Two misses,
+a late recovery, an unconfirmed STOP, malformed serial data or an
+unexpected Uno state require inspection and a deliberate restart.
+
 #### Manual relocation ends the run
 
 Do not pick up, translate, or rotate the rover by hand while autonomous

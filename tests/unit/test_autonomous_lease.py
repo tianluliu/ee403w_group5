@@ -9,7 +9,7 @@ from unittest.mock import Mock
 from _bootstrap import REPO_ROOT
 from lidar_robot import protocol
 from lidar_robot.autonomous_lease import AutonomousLease
-from lidar_robot.bridge import BridgeError
+from lidar_robot.bridge import BridgeError, EncoderTimeout
 from lidar_robot.kinematics import Twist
 import test_physical_base
 
@@ -22,10 +22,11 @@ class AutonomousDriveTests(unittest.TestCase):
         cls = next(n for n in source.body if isinstance(n, ast.ClassDef))
         methods = {"_on_command", "_drive_tick", "_expire_autonomous_lease", "_current_command", "_clear_commands", "_invalidate_authorization",
                    "_on_keepalive", "_lease_valid", "_stop", "_revoke_autonomous", "_prepare", "_prepare_autonomous",
-                   "_poll", "_latch_fault"}
-        cls.body = [item for item in cls.body if isinstance(item, ast.FunctionDef) and item.name in methods]
+                   "_poll", "_hold_for_encoder_timeout", "_latch_fault"}
+        cls.body = [item for item in cls.body if (isinstance(item, ast.FunctionDef) and item.name in methods)
+                    or (isinstance(item, ast.Assign) and item.targets[0].id == "ENCODER_RECOVERY_MS")]
         cls.bases = []
-        env = dict(Twist=Twist, String=SimpleNamespace, protocol=protocol, BridgeError=BridgeError, math=math)
+        env = dict(Twist=Twist, String=SimpleNamespace, protocol=protocol, BridgeError=BridgeError, EncoderTimeout=EncoderTimeout, math=math)
         exec(compile(ast.Module(body=[cls], type_ignores=[]), str(path), "exec"), env)
         self.base = env["PhysicalBase"]()
         base = self.base
@@ -35,6 +36,12 @@ class AutonomousDriveTests(unittest.TestCase):
         base._session = self.session
         base._cfg = SimpleNamespace(limits=SimpleNamespace(cmd_ttl_ms=250, cmd_period_ms=100))
         base._fault = None
+        base._encoder_hold_since_ms = None
+        base._encoder_timeouts = 0
+        base._last_encoder_poll_ms = None
+        base._max_encoder_poll_gap_ms = 0
+        base._max_encoder_request_ms = 0
+        base._last_odom_ms = None
         base._motion = True
         base._odometry = None
         base._operator_hold = False
@@ -42,7 +49,7 @@ class AutonomousDriveTests(unittest.TestCase):
         base.get_logger = Mock()
         base._next_drive_ms = 0
         base.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(
-            nanoseconds=1_000_000_000 + 1_000_000 * self.clock.now_ms()))
+            nanoseconds=1_000_000_000 + 1_000_000 * self.clock.now_ms(), to_msg=lambda: "stamp"))
         self.token = self.base._prepare_autonomous(None, SimpleNamespace()).message
 
     def heartbeat(self, token=None):
@@ -162,6 +169,83 @@ class AutonomousDriveTests(unittest.TestCase):
         self.assertIn("unexpectedly DISARMED", self.base._fault)
         self.assertTrue(self.base._operator_hold)
         self.assertFalse(self.base._lease_valid())
+
+    def test_isolated_encoder_timeout_stops_and_discards_velocity_before_resume(self):
+        self.base._odometry = Mock()
+        self.base._publish_odom = Mock()
+        self.heartbeat()
+        self.command(self.move)
+        self.link.drop_replies = 1
+        self.base._poll()
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        self.assertIsNotNone(self.base._encoder_hold_since_ms)
+        self.assertTrue(self.session.active)
+        self.assertTrue(self.base._lease_valid())
+        self.assertEqual(self.base._encoder_request_ms, 50)
+        self.assertEqual(self.base._publish_odom.call_count, 1)
+
+        self.clock.advance(33)
+        stamp = self.base.get_clock().now().nanoseconds
+        sec, nanosec = divmod(stamp, 1_000_000_000)
+        self.base._on_command(SimpleNamespace(
+            header=SimpleNamespace(stamp=SimpleNamespace(sec=sec, nanosec=nanosec), frame_id="base_link"),
+            twist=SimpleNamespace(linear=SimpleNamespace(x=0.03, y=0.0, z=0.0),
+                                  angular=SimpleNamespace(x=0.0, y=0.0, z=0.0)),
+        ))
+        self.assertIsNone(self.base._last_command)
+        self.base._poll()
+        self.assertEqual(self.base._publish_odom.call_count, 2)
+        self.assertIsNone(self.base._encoder_hold_since_ms)
+        self.assertIsNone(self.base._last_command)
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        self.base._fault_pub.publish.assert_not_called()
+
+        self.clock.advance(100)
+        self.command(self.move)
+        self.assertGreater(self.mcu.outputs[0], 0)
+        self.assertEqual(self.arm_count(), 1)
+
+    def test_second_encoder_timeout_hard_latches(self):
+        self.heartbeat()
+        self.command(self.move)
+        for _ in range(2):
+            self.link.drop_replies = 1
+            self.base._poll()
+        self.assertIn("consecutive ENC", self.base._fault)
+        self.assertEqual(self.mcu.state, protocol.STATE_DISARMED)
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        self.base._fault_pub.publish.assert_called_once()
+        self.heartbeat()
+        self.command(self.move)
+        self.assertEqual(self.arm_count(), 1)
+
+    def test_recovery_deadline_latches_even_if_late_encoder_reply_is_valid(self):
+        self.heartbeat()
+        self.command(self.move)
+        self.link.drop_replies = 1
+        self.base._poll()
+        self.clock.advance(100)
+        self.base._poll()
+        self.assertIn("ENC recovery exceeded", self.base._fault)
+        self.assertEqual(self.mcu.state, protocol.STATE_DISARMED)
+
+    def test_corrupt_encoder_reply_is_an_immediate_hard_fault(self):
+        self.heartbeat()
+        self.command(self.move)
+        self.link.corrupt_replies = 1
+        self.base._poll()
+        self.assertIn("corrupt serial data during ENC", self.base._fault)
+        self.assertEqual(self.mcu.state, protocol.STATE_DISARMED)
+        self.assertEqual(self.base._encoder_timeouts, 0)
+
+    def test_unconfirmed_hold_stop_does_not_allow_resume(self):
+        self.heartbeat()
+        self.command(self.move)
+        self.link.drop_replies = 2  # ENC and the single hold STOP.
+        self.base._poll()
+        self.assertIn("encoder hold STOP not confirmed", self.base._fault)
+        self.assertEqual(self.mcu.state, protocol.STATE_DISARMED)
+        self.assertEqual(self.mcu.outputs, (0, 0))
 
     def test_old_token_never_renews_expired_or_replaced_lease(self):
         self.clock.advance(2000)

@@ -114,7 +114,7 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
 
         node.create_subscription(PolygonStamped, "physical_hard_stop", stop_polygons.append, 10)
 
-        def publish_obstacle(ranges, angle, *, publish_scan=True):
+        def publish_obstacle(ranges, angle, *, publish_scan=True, frame="base_link"):
             stamp = node.get_clock().now().to_msg()
             footprint.header.stamp = stamp
             footprint_pub.publish(footprint)
@@ -122,18 +122,20 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
                              angle_increment=0.02, range_min=0.05, range_max=12.0,
                              ranges=ranges)
             scan.header.stamp = stamp
-            scan.header.frame_id = "base_link"
+            scan.header.frame_id = frame
             if publish_scan:
                 scan_pub.publish(scan)
             return scan.header
 
-        def check_obstacle(ranges, angle, drive, turn, expected, zone=None, *, publish_scan=True):
+        def check_obstacle(ranges, angle, drive, turn, expected, zone=None, *,
+                           publish_scan=True, frame="base_link"):
             stop_polygons.clear()
             commands.clear()
             states.clear()
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
-                cmd = TwistStamped(header=publish_obstacle(ranges, angle, publish_scan=publish_scan))
+                cmd = TwistStamped(header=publish_obstacle(ranges, angle, publish_scan=publish_scan, frame=frame))
+                cmd.header.frame_id = "base_link"
                 cmd.twist.linear.x = drive
                 cmd.twist.angular.z = turn
                 cmd_pub.publish(cmd)
@@ -144,7 +146,7 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
                     math.isclose(msg.twist.linear.x, expected[0], abs_tol=1e-6)
                     and math.isclose(msg.twist.angular.z, expected[1], abs_tol=1e-6)
                     for msg in commands[-2:]
-                ) and (stop_polygons or not publish_scan) and (zone is None or states and states[-1].polygon_name == zone):
+                ) and (stop_polygons or not publish_scan or frame != "base_link") and (zone is None or states and states[-1].polygon_name == zone):
                     if stop_polygons:
                         return [(point.x, point.y) for point in stop_polygons[-1].polygon.points]
                     return None
@@ -165,6 +167,8 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         # Keep each obstacle fixed while commanding escape in the opposite direction.
         check_obstacle([0.39], 0.0, -0.04, 0.0, (-0.04, 0.0))
         check_obstacle([0.39], 0.0, -0.04, 0.0, (0.0, 0.0), publish_scan=False)
+        check_obstacle([0.39], 0.0, -0.04, 0.0, (-0.04, 0.0))
+        check_obstacle([0.39], 0.0, -0.04, 0.0, (0.0, 0.0), frame="missing_laser_tf")
         check_obstacle([0.39], math.pi, -0.04, 0.0, (0.0, 0.0), stop)
         check_obstacle([0.39], math.pi, 0.05, 0.0, (0.05, 0.0))
 

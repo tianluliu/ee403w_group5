@@ -248,8 +248,16 @@ The 150 ms physical host write timeout is independent of the Uno's 250 ms
 drive TTL and 500 ms link watchdog. `/physical/encoders` includes the
 latest and maximum write and request elapsed times in milliseconds, plus
 the most recent serial error. A request attempt includes the write and
-reply wait, or the elapsed time until failure. A hard transport failure or
-unexpected DISARM latches the base and publishes `/physical/base_fault`.
+reply wait, or the elapsed time until failure. A quiet ENC timeout drops
+queued velocity, suspends odometry publication and sends one immediate
+STOP when ARMED. Recovery requires an acknowledged STOP with the same
+armed state, then a valid advancing encoder sample on the next poll
+within 150 ms of the failed request's start. The base waits for velocity
+stamped after recovery before resuming under the existing authorization.
+A second miss, recovery deadline, unconfirmed STOP, malformed reply,
+hard transport failure or unexpected DISARM latches the base and
+publishes `/physical/base_fault`. The diagnostic payload also reports
+ENC request latency, poll gaps, last odometry age, and the timeout count.
 The autonomous explorer stops attempting goals, cancels outstanding
 navigation when possible, and requests STOP/DISARM. Restart after
 inspection to clear the base fault.

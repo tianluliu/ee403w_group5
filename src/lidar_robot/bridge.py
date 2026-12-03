@@ -50,6 +50,14 @@ class LinkError(BridgeError):
     """No valid reply (timeout, corrupt reply, MCU-reported bad frame)."""
 
 
+class ReplyTimeout(LinkError):
+    """The reply deadline elapsed without a matching reply."""
+
+
+class EncoderTimeout(ReplyTimeout):
+    """An ENC request had no reply and no observed protocol corruption."""
+
+
 class TransportDown(LinkError):
     """The byte channel itself failed; retrying is pointless."""
 
@@ -206,9 +214,9 @@ class MotorBridge:
         self._expect_ack(reply)
         return cmd
 
-    def stop(self) -> bool:
+    def stop(self, *, attempts: int | None = None) -> bool:
         """Best-effort STOP. Returns True only if the MCU acknowledged. Never raises."""
-        return self._best_effort("STOP")
+        return self._best_effort("STOP", attempts=attempts)
 
     def disarm(self) -> bool:
         """Best-effort DISARM. Returns True only if the MCU acknowledged. Never raises."""
@@ -230,7 +238,13 @@ class MotorBridge:
     def read_encoders(self) -> EncoderSnapshot:
         if self.info is None or not self.info.caps & protocol.CAP_ENCODER_SNAPSHOT:
             raise ProtocolMismatch("MCU lacks ENC telemetry; flash the current Uno sketch")
-        reply = self._request("ENC")
+        errors_before = (self.stats.bad_frames, self.stats.bad_frame_naks)
+        try:
+            reply = self._request("ENC")
+        except ReplyTimeout as exc:
+            if errors_before != (self.stats.bad_frames, self.stats.bad_frame_naks):
+                raise ProtocolMismatch("corrupt serial data during ENC") from exc
+            raise EncoderTimeout(str(exc)) from exc
         if reply.cmd != "ENC" or len(reply.fields) != 5:
             raise ProtocolMismatch(f"unexpected ENC reply: {reply}")
         _, left, right, uptime, state = reply.fields
@@ -300,7 +314,7 @@ class MotorBridge:
                 return reply
             self.stats.timeouts += 1
         self.last_error = f"no valid reply to {cmd}"
-        raise LinkError(f"no valid reply to {cmd} after {attempts} attempt(s)")
+        raise ReplyTimeout(f"no valid reply to {cmd} after {attempts} attempt(s)")
 
     def _await_reply(self, seq: int) -> Optional[protocol.Frame]:
         wanted = str(seq)
@@ -348,8 +362,8 @@ class MotorBridge:
             raise MotorRejected(reason)
         raise ProtocolMismatch(f"unexpected reply: {reply}")
 
-    def _best_effort(self, cmd: str) -> bool:
-        for _ in range(self._stop_attempts):
+    def _best_effort(self, cmd: str, *, attempts: int | None = None) -> bool:
+        for _ in range(self._stop_attempts if attempts is None else attempts):
             try:
                 self._expect_ack(self._request(cmd))
                 return True
