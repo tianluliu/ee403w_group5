@@ -23,7 +23,7 @@ class PhysicalNavConfigTests(unittest.TestCase):
                       physical["controller_server"])
         self.assertNotIn("MPPIController", self.physical)
         self.assertIn("controller_frequency: 10.0", physical["controller_server"])
-        self.assertIn("desired_linear_vel: 0.08", physical["controller_server"])
+        self.assertIn("desired_linear_vel: 0.05", physical["controller_server"])
         for required in ("allow_reversing: false", "use_rotate_to_heading: true",
                          "use_collision_detection: true"):
             self.assertIn(required, physical["controller_server"])
@@ -42,7 +42,8 @@ class PhysicalNavConfigTests(unittest.TestCase):
                         r"^    cmd_vel_in_topic: cmd_vel_smoothed$", r"^    cmd_vel_out_topic: cmd_vel$",
                         r"^    base_shift_correction: true$", r"^      action_type: approach$"):
             self.assertRegex(collision, "(?m)" + pattern)
-        self.assertIn("max_velocity:\n    - 0.08\n    - 0.0\n    - 0.4",
+        self.assertIn("    stop_pub_timeout: 2.0", collision)
+        self.assertIn("max_velocity:\n    - 0.05\n    - 0.0\n    - 0.4",
                       physical["velocity_smoother"])
 
 
@@ -60,23 +61,23 @@ class PhysicalNavConfigTests(unittest.TestCase):
         expected_limits = [
             (-0.0005, 0.0005, 0.001, 0.4),
             (-0.0005, 0.0005, -0.4, -0.001),
-            (0.0005, 0.08, -0.4, 0.4),
+            (0.0005, 0.05, -0.4, 0.4),
             (-0.04, -0.0005, -0.4, 0.4),
             (-0.0005, 0.0005, -0.001, 0.001),
             (-1.0, 1.0, -3.2, 3.2),
         ]
-        stop_shapes = [(0.32, -0.32, 0.32), (0.32, -0.32, 0.32),
-                       (0.28, -0.22, 0.28), (0.22, -0.28, 0.28),
-                       (0.24, -0.24, 0.24), (0.32, -0.32, 0.32)]
-        slow_shapes = [(0.36, -0.36, 0.36), (0.36, -0.36, 0.36),
-                       (0.40, -0.22, 0.36), (0.22, -0.36, 0.36),
-                       (0.32, -0.32, 0.32), (0.40, -0.40, 0.40)]
+        stop_shapes = [(0.45, -0.45, 0.45), (0.45, -0.45, 0.45),
+                       (0.45, -0.24, 0.40), (0.24, -0.45, 0.40),
+                       (0.35, -0.35, 0.35), (0.45, -0.45, 0.45)]
+        slow_shapes = [(0.55, -0.55, 0.55), (0.55, -0.55, 0.55),
+                       (0.65, -0.24, 0.50), (0.24, -0.65, 0.50),
+                       (0.45, -0.45, 0.45), (0.65, -0.65, 0.65)]
         for zone_name, action, topic, shapes in (
             ("VelocityPolygonHardStop", "stop", "physical_hard_stop", stop_shapes),
             ("VelocityPolygonSlow", "slowdown", "physical_slow_zone", slow_shapes),
         ):
             zone = zones[zone_name]
-            for value in ("type: velocity_polygon", f"action_type: {action}", "min_points: 2",
+            for value in ("type: velocity_polygon", f"action_type: {action}", "min_points: 1",
                           "visualize: true", "enabled: true", "holonomic: false",
                           f"polygon_pub_topic: {topic}", f"velocity_polygons: [{', '.join(order)}]"):
                 self.assertIn(value, zone)
@@ -90,6 +91,12 @@ class PhysicalNavConfigTests(unittest.TestCase):
                                      [[x_max, side], [x_max, -side], [x_min, -side], [x_min, side]])
                     self.assertGreaterEqual(x_max, front)
                     self.assertLessEqual(x_min, rear)
+                    if name in ("forward", "backward", "rotate_left", "rotate_right"):
+                        pad = body["footprint_padding_m"]
+                        padded_corner_radius = max(
+                            ((abs(x) + pad) ** 2 + (abs(y) + pad) ** 2) ** 0.5
+                            for x, y in body["footprint"])
+                        self.assertGreater(side, padded_corner_radius)
                     limits.append(tuple(float(re.search(rf"^        {key}: (\S+)$", block, re.M)[1])
                                         for key in ("linear_min", "linear_max", "theta_min", "theta_max")))
             self.assertEqual(limits, expected_limits)
@@ -101,14 +108,14 @@ class PhysicalNavConfigTests(unittest.TestCase):
             for v, w, name in ((0.001, 0, "forward"), (-0.001, 0, "backward"), (0, 0, "stopped"),
                                (0, 0.35, "rotate_left"), (0, -0.35, "rotate_right"),
                                (-0.0005, 0.4, "rotate_left"), (0.0005, -0.4, "rotate_right"),
-                               (0.08, 0.4, "forward"), (-0.04, -0.4, "backward"),
+                               (0.05, 0.4, "forward"), (-0.04, -0.4, "backward"),
                                (0.09, 0, "fallback")):
                 self.assertEqual(select(v, w), name)
-            for v in range(-40, 81):
+            for v in range(-40, 51):
                 for w in range(-40, 41):
                     self.assertIn(select(v / 1000, w / 100), order[:-1])
 
-        self.assertIn("slowdown_ratio: 0.35", zones["VelocityPolygonSlow"])
+        self.assertIn("slowdown_ratio: 0.20", zones["VelocityPolygonSlow"])
         for value in ("action_type: approach", "time_before_collision: 2.0",
                       "simulation_time_step: 0.05", "min_points: 3", "enabled: true",
                       "footprint_topic: /local_costmap/published_footprint"):

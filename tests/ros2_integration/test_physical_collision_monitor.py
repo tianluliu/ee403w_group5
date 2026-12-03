@@ -27,7 +27,7 @@ except ImportError:
 
 @unittest.skipUnless(HAVE_ROS, "Requires ROS 2 Jazzy with Nav2")
 class PhysicalCollisionMonitorTests(unittest.TestCase):
-    def test_stop_in_all_directions_and_slowdown_with_physical_parameters(self):
+    def test_sparse_obstacle_stop_slowdown_and_escape_with_physical_parameters(self):
         try:
             prefix = Path(get_package_prefix("nav2_collision_monitor"))
         except PackageNotFoundError:
@@ -96,11 +96,14 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         footprint_pub = node.create_publisher(PolygonStamped, "footprint", 10)
         scan_pub = node.create_publisher(LaserScan, "scan", qos_profile_sensor_data)
         cmd_pub = node.create_publisher(TwistStamped, "cmd_vel_smoothed", 10)
-        commands, states = [], []
+        commands, states, stop_polygons = [], [], []
         node.create_subscription(TwistStamped, "cmd_vel", commands.append, 10)
         node.create_subscription(CollisionMonitorState, "collision_monitor_state", states.append, 10)
 
-        def check_obstacle(distance, angle, drive, turn, expected, zone=None):
+        node.create_subscription(PolygonStamped, "physical_hard_stop", stop_polygons.append, 10)
+
+        def check_obstacle(ranges, angle, drive, turn, expected, zone=None):
+            stop_polygons.clear()
             commands.clear()
             states.clear()
             deadline = time.monotonic() + 5
@@ -108,9 +111,9 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
                 stamp = node.get_clock().now().to_msg()
                 footprint.header.stamp = stamp
                 footprint_pub.publish(footprint)
-                scan = LaserScan(angle_min=angle - 0.02, angle_max=angle + 0.02,
-                                 angle_increment=0.04, range_min=0.05, range_max=12.0,
-                                 ranges=[distance, distance])
+                scan = LaserScan(angle_min=angle, angle_max=angle + 0.02 * (len(ranges) - 1),
+                                 angle_increment=0.02, range_min=0.05, range_max=12.0,
+                                 ranges=ranges)
                 scan.header.stamp = stamp
                 scan.header.frame_id = "base_link"
                 scan_pub.publish(scan)
@@ -126,25 +129,33 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
                     math.isclose(msg.twist.linear.x, expected[0], abs_tol=1e-6)
                     and math.isclose(msg.twist.angular.z, expected[1], abs_tol=1e-6)
                     for msg in commands[-2:]
-                ) and (zone is None or states and states[-1].polygon_name == zone):
-                    return
+                ) and stop_polygons and (zone is None or states and states[-1].polygon_name == zone):
+                    return [(point.x, point.y) for point in stop_polygons[-1].polygon.points]
             log.seek(0)
             self.fail(f"Expected {zone} with velocity {expected}, got {commands[-2:]}\n{log.read()}")
 
-        check_obstacle(1.0, 0.0, 0.08, 0.0, (0.08, 0.0))
+        check_obstacle([1.0], 0.0, 0.05, 0.0, (0.05, 0.0))
 
-        # Keep the returns fixed while changing the command. Nav2 must switch
-        # the previously active stop polygon rather than retain it in recovery.
-        check_obstacle(0.26, 0.0, 0.08, 0.0, (0.0, 0.0), "VelocityPolygonHardStop")
-        check_obstacle(0.26, 0.0, -0.04, 0.0, (-0.04, 0.0))
-        check_obstacle(0.26, math.pi, -0.04, 0.0, (0.0, 0.0), "VelocityPolygonHardStop")
-        check_obstacle(0.26, math.pi, 0.08, 0.0, (0.08, 0.0))
+        stop = "VelocityPolygonHardStop"
+        slow = "VelocityPolygonSlow"
+        # Losing one of two returns no longer clears the stop. Losing every
+        # return clears the obstacle, but does not change the selected polygon.
+        forward = check_obstacle([0.39, 0.39], 0.0, 0.05, 0.0, (0.0, 0.0), stop)
+        self.assertEqual(forward, check_obstacle([0.39, math.inf], 0.0, 0.05, 0.0, (0.0, 0.0)))
+        self.assertEqual(forward, check_obstacle([math.inf], 0.0, 0.05, 0.0, (0.05, 0.0)))
+        check_obstacle([0.39], 0.0, 0.05, 0.0, (0.0, 0.0), stop)
+
+        # Keep each obstacle fixed while commanding escape in the opposite direction.
+        check_obstacle([0.39], 0.0, -0.04, 0.0, (-0.04, 0.0))
+        check_obstacle([0.39], math.pi, -0.04, 0.0, (0.0, 0.0), stop)
+        check_obstacle([0.39], math.pi, 0.05, 0.0, (0.05, 0.0))
 
         for turn in (0.35, -0.35):
-            check_obstacle(0.27, math.pi / 2, 0.0, turn, (0.0, 0.0), "VelocityPolygonHardStop")
-            check_obstacle(0.38, math.pi / 2, 0.0, turn, (0.0, turn))
+            check_obstacle([0.41], math.pi / 2, 0.0, turn, (0.0, 0.0), stop)
+            check_obstacle([0.60], math.pi / 2, 0.0, turn, (0.0, turn))
+        check_obstacle([0.37], math.pi / 2, 0.05, 0.35, (0.0, 0.0), stop)
 
-        check_obstacle(0.34, 0.0, 0.08, 0.0, (0.028, 0.0), "VelocityPolygonSlow")
-        check_obstacle(0.34, 0.0, -0.04, 0.0, (-0.04, 0.0))
-        check_obstacle(0.32, math.pi, -0.04, 0.0, (-0.014, 0.0), "VelocityPolygonSlow")
-        check_obstacle(0.32, math.pi, 0.08, 0.0, (0.08, 0.0))
+        check_obstacle([0.55], 0.0, 0.05, 0.0, (0.01, 0.0), slow)
+        check_obstacle([0.55], 0.0, -0.04, 0.0, (-0.04, 0.0))
+        check_obstacle([0.55], math.pi, -0.04, 0.0, (-0.008, 0.0), slow)
+        check_obstacle([0.55], math.pi, 0.05, 0.0, (0.05, 0.0))

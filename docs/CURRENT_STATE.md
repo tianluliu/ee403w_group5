@@ -268,6 +268,16 @@ in the physical stack. The directional response still needs the
 motor-disconnected Pi checks and powered rerun. The C1 scan plane is
 about 0.127 m high; objects outside it remain a sensing limitation.
 
+In the `19d5f45` run, HardStop and SlowZone repeatedly alternated, and
+the operator reported further contact. The two-return threshold can
+release when a narrow target yields only one usable return, while the
+small translation envelopes leave little margin during a release.
+The next trial uses one return for each directional zone, enlarged
+envelopes, a 0.20 slowdown factor, and a 0.05 m/s physical forward cap.
+The operator still needs to measure all four rigid extents. See the
+[runbook](RUNBOOK.md#record-the-next-powered-obstacle-trial) for synchronized
+scan and velocity recording. Non-contact operation is still unverified.
+
 ## Demo-only work
 
 A local RF2O handheld-LiDAR workspace may exist under `~/handheld_lidar_demo`. It is not part of the production architecture unless explicitly adopted.

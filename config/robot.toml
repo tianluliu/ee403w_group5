@@ -16,7 +16,7 @@
 motors_enabled = false
 
 [limits]                     # [PROPOSED] conservative bring-up limits
-max_linear_mps    = 0.08
+max_linear_mps    = 0.05      # temporary physical non-contact validation cap
 max_angular_rps   = 0.4
 max_duty_permille = 500      # hard cap on open-loop PWM duty (1000 = 100 %)
 cmd_period_ms     = 100      # host resends the drive command at this period

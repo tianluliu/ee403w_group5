@@ -526,7 +526,7 @@ The temporary centered footprint is 0.40 × 0.40 m with 0.02 m padding.
 With the rover unpowered, check that the tire and rigid protrusion envelope
 fits inside the unpadded square. Measure the final footprint later.
 
-The host and Nav2 limit initial commands to 0.08 m/s forward and 0.4 rad/s.
+The host and Nav2 limit physical validation commands to 0.05 m/s forward and 0.4 rad/s.
 The velocity smoother limits reverse to 0.04 m/s. Keep the existing
 acceleration limits, Uno 500‰ duty cap, command TTL and link watchdog.
 Pololu #4756 is rated at 76 RPM unloaded at 12 V. Actual speed is open-loop
@@ -904,27 +904,27 @@ The Pi write-timeout, collision monitor and controller settings carry over.
 
 The physical profile checks `VelocityPolygonHardStop`,
 `VelocityPolygonSlow`, and `FootprintApproach` in that order. Stop
-still zeroes all velocity at two returns, and the slowdown factor is
-still 0.35 at two returns. The zone shapes now follow the incoming
+zeroes all velocity at one valid return. The slowdown factor is 0.20,
+also with a one-return threshold. The zone shapes now follow the incoming
 command, including when the rover is stationary and requesting escape.
 Both use the first inclusive match in the table. Distances are in
 metres relative to `base_link`. Command ranges are in m/s and rad/s.
 
 | First match | Linear x | Angular z | HardStop x, y | SlowZone x, y |
 |---|---|---|---|---|
-| rotate_left | ±0.0005 | +0.001 to +0.4 | both ±0.32 | both ±0.36 |
-| rotate_right | ±0.0005 | −0.4 to −0.001 | both ±0.32 | both ±0.36 |
-| forward | +0.0005 to +0.08 | ±0.4 | x −0.22 to +0.28, y ±0.28 | x −0.22 to +0.40, y ±0.36 |
-| backward | −0.04 to −0.0005 | ±0.4 | x −0.28 to +0.22, y ±0.28 | x −0.36 to +0.22, y ±0.36 |
-| stopped | ±0.0005 | ±0.001 | both ±0.24 | both ±0.32 |
-| fallback | ±1.0 | ±3.2 | both ±0.32 | both ±0.40 |
+| rotate_left | ±0.0005 | +0.001 to +0.4 | both ±0.45 | both ±0.55 |
+| rotate_right | ±0.0005 | −0.4 to −0.001 | both ±0.45 | both ±0.55 |
+| forward | +0.0005 to +0.05 | ±0.4 | x −0.24 to +0.45, y ±0.40 | x −0.24 to +0.65, y ±0.50 |
+| backward | −0.04 to −0.0005 | ±0.4 | x −0.45 to +0.24, y ±0.40 | x −0.65 to +0.24, y ±0.50 |
+| stopped | ±0.0005 | ±0.001 | both ±0.35 | both ±0.45 |
+| fallback | ±1.0 | ±3.2 | both ±0.45 | both ±0.65 |
 
-The ±0.32 m rotation stop envelope covers the padded footprint's
+The ±0.45 m rotation stop envelope covers the padded footprint's
 approximately 0.311 m corner radius. The broad fallback retains that
-rotation envelope for unexpected inputs within its ranges. The rover's
-velocity limits are unchanged. A front obstacle at +0.26 m blocks a
+rotation envelope for unexpected inputs within its ranges. The forward cap is 0.05 m/s with a
+0.4 rad/s angular limit. A front obstacle at +0.39 m blocks a
 forward command. The same points are outside both backward zones. A
-rear obstacle at −0.26 m behaves symmetrically for straight forward
+rear obstacle at −0.39 m behaves symmetrically for straight forward
 escape. FootprintApproach can still constrain movement along a predicted
 collision trajectory, and Nav2's backup behavior can independently reject
 a move against its costmap. If there is no safe escape, staying stopped is
@@ -939,12 +939,13 @@ origin) onto the floor. Measure maximum forward and rear extent from
 that origin and maximum left and right extent from the centerline.
 Include the outside of the tires, mounts, rigid protrusions, and wiring.
 Record all four measurements separately. Check that the provisional
-0.40 × 0.40 m footprint encloses the rover. Each translation stop
-extends to 0.28 m in the commanded direction and laterally, and to the
-0.22 m padded footprint on the trailing face. If an extent exceeds 0.20 m,
-update the measured footprint in `robot.toml` and resize the directional
-zones in `config/nav2_physical.yaml` before powered testing, including
-the rotation envelope for the measured padded corners.
+0.40 × 0.40 m footprint is still provisional. The larger envelopes apply
+for this iteration without assuming those chassis extents are exact.
+Each translation stop extends to 0.45 m in the commanded direction,
+0.40 m laterally, and 0.24 m on the trailing face. Use the measurement
+to verify the footprint and resize the envelopes if the physical outline
+exceeds their assumptions. Include the measured padded corner sweep
+when updating rotation protection.
 
 The C1 sees only returns in its scan plane, about 0.127 m above the
 floor. Low furniture bases, shoes, cables, and some angled or reflective
@@ -994,13 +995,13 @@ verification launch.
 ros2 topic echo /cmd_vel --field twist
 ros2 topic echo /collision_monitor_state
 ros2 topic pub --times 50 -r 10 /cmd_vel_smoothed geometry_msgs/msg/TwistStamped \
-  '{header: {stamp: now, frame_id: base_link}, twist: {linear: {x: 0.08}}}'
+  '{header: {stamp: now, frame_id: base_link}, twist: {linear: {x: 0.05}}}'
 ```
 
-With clear space, expect 0.08 m/s. Move the **box**, not the rover.
-Place it about 0.34 m in front so at least two returns enter only the
+With clear space, expect 0.05 m/s. Move the **box**, not the rover.
+Place it about 0.55 m in front so at least one return enters only the
 forward slowdown zone. Expect `VelocityPolygonSlow` and at most
-0.028 m/s. Move the box to about 0.26 m in front and expect
+0.010 m/s. Move the box to about 0.39 m in front and expect
 `VelocityPolygonHardStop` with zero output. With that box in the same
 place and the rear clear, switch the test command to reverse.
 
@@ -1010,7 +1011,7 @@ ros2 topic pub --times 50 -r 10 /cmd_vel_smoothed geometry_msgs/msg/TwistStamped
 ```
 
 Confirm the zones switch, allowing the reverse command away from that
-front box. Put the box at about −0.26 m with the front clear and reverse
+front box. Put the box at about −0.39 m with the front clear and reverse
 the experiment. Confirm reverse is zero and forward escape is allowed.
 Repeat with a zero-linear, signed angular command and a box in the
 rotation envelope. Keep the rover unpowered until the checks pass.
@@ -1022,6 +1023,37 @@ rather than dumping the whole node's parameters. Jazzy declares optional
 legacy `max_points` entries for compatibility. Reading those unset values
 through a blanket parameter query can trigger the warning even though
 Collision Monitor is using `min_points`.
+
+#### Record the next powered obstacle trial
+
+An existing local powered TOML keeps its old host cap after a Git pull.
+On the Pi, update just the cap before using that file.
+
+```bash
+powered_cfg="$HOME/.config/ee403w/robot-autonomous.toml"
+sed -i -E 's/^max_linear_mps[[:space:]]*=.*/max_linear_mps = 0.05/' "$powered_cfg"
+grep -E '^(max_linear_mps|max_angular_rps|motors_enabled|arduino_port|lidar_port)[[:space:]]*=' "$powered_cfg"
+```
+
+Verify `max_linear_mps = 0.05` and that both Pi serial paths still match
+your working setup. In a separate sourced terminal, record the scan,
+requested and final velocities, zone state and outlines, and odometry.
+
+```bash
+run_dir="$HOME/rover-runs/collision-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$run_dir"
+ros2 bag record -o "$run_dir/bag" --topics \
+  /collision_monitor_state /cmd_vel_smoothed /cmd_vel /scan /odom \
+  /physical_hard_stop /physical_slow_zone
+```
+
+Check the run for intermittent single returns in the selected polygon
+and compare the input to final velocity before any contact. A one-return
+threshold prevents release when a two-return scan drops to one. If every
+return disappears, the polygon selection still follows velocity and the
+stop can clear. `stop_pub_timeout` governs how long zero commands are
+published while stopped; it is unchanged and does not provide
+obstacle-clear hysteresis.
 
 #### Manual relocation ends the run
 

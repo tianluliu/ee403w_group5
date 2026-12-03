@@ -45,7 +45,7 @@ controller_server:
       yaw_goal_tolerance: 0.15
     FollowPath:
       plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
-      desired_linear_vel: 0.08
+      desired_linear_vel: 0.05
       lookahead_dist: 0.28
       use_velocity_scaled_lookahead_dist: true
       min_lookahead_dist: 0.20
@@ -205,7 +205,7 @@ velocity_smoother:
     scale_velocities: false
     feedback: OPEN_LOOP
     max_velocity:
-    - 0.08
+    - 0.05
     - 0.0
     - 0.4
     min_velocity:
@@ -247,44 +247,44 @@ collision_monitor:
     VelocityPolygonHardStop:
       type: velocity_polygon
       action_type: stop
-      min_points: 2
+      min_points: 1
       visualize: true
       polygon_pub_topic: physical_hard_stop
       enabled: true
       holonomic: false
       velocity_polygons: [rotate_left, rotate_right, forward, backward, stopped, fallback]
       rotate_left:
-        points: "[[0.32, 0.32], [0.32, -0.32], [-0.32, -0.32], [-0.32, 0.32]]"
+        points: "[[0.45, 0.45], [0.45, -0.45], [-0.45, -0.45], [-0.45, 0.45]]"
         linear_min: -0.0005
         linear_max: 0.0005
         theta_min: 0.001
         theta_max: 0.4
       rotate_right:
-        points: "[[0.32, 0.32], [0.32, -0.32], [-0.32, -0.32], [-0.32, 0.32]]"
+        points: "[[0.45, 0.45], [0.45, -0.45], [-0.45, -0.45], [-0.45, 0.45]]"
         linear_min: -0.0005
         linear_max: 0.0005
         theta_min: -0.4
         theta_max: -0.001
       forward:
-        points: "[[0.28, 0.28], [0.28, -0.28], [-0.22, -0.28], [-0.22, 0.28]]"
+        points: "[[0.45, 0.40], [0.45, -0.40], [-0.24, -0.40], [-0.24, 0.40]]"
         linear_min: 0.0005
-        linear_max: 0.08
+        linear_max: 0.05
         theta_min: -0.4
         theta_max: 0.4
       backward:
-        points: "[[0.22, 0.28], [0.22, -0.28], [-0.28, -0.28], [-0.28, 0.28]]"
+        points: "[[0.24, 0.40], [0.24, -0.40], [-0.45, -0.40], [-0.45, 0.40]]"
         linear_min: -0.04
         linear_max: -0.0005
         theta_min: -0.4
         theta_max: 0.4
       stopped:
-        points: "[[0.24, 0.24], [0.24, -0.24], [-0.24, -0.24], [-0.24, 0.24]]"
+        points: "[[0.35, 0.35], [0.35, -0.35], [-0.35, -0.35], [-0.35, 0.35]]"
         linear_min: -0.0005
         linear_max: 0.0005
         theta_min: -0.001
         theta_max: 0.001
       fallback:
-        points: "[[0.32, 0.32], [0.32, -0.32], [-0.32, -0.32], [-0.32, 0.32]]"
+        points: "[[0.45, 0.45], [0.45, -0.45], [-0.45, -0.45], [-0.45, 0.45]]"
         linear_min: -1.0
         linear_max: 1.0
         theta_min: -3.2
@@ -292,45 +292,45 @@ collision_monitor:
     VelocityPolygonSlow:
       type: velocity_polygon
       action_type: slowdown
-      slowdown_ratio: 0.35
-      min_points: 2
+      slowdown_ratio: 0.20
+      min_points: 1
       visualize: true
       polygon_pub_topic: physical_slow_zone
       enabled: true
       holonomic: false
       velocity_polygons: [rotate_left, rotate_right, forward, backward, stopped, fallback]
       rotate_left:
-        points: "[[0.36, 0.36], [0.36, -0.36], [-0.36, -0.36], [-0.36, 0.36]]"
+        points: "[[0.55, 0.55], [0.55, -0.55], [-0.55, -0.55], [-0.55, 0.55]]"
         linear_min: -0.0005
         linear_max: 0.0005
         theta_min: 0.001
         theta_max: 0.4
       rotate_right:
-        points: "[[0.36, 0.36], [0.36, -0.36], [-0.36, -0.36], [-0.36, 0.36]]"
+        points: "[[0.55, 0.55], [0.55, -0.55], [-0.55, -0.55], [-0.55, 0.55]]"
         linear_min: -0.0005
         linear_max: 0.0005
         theta_min: -0.4
         theta_max: -0.001
       forward:
-        points: "[[0.40, 0.36], [0.40, -0.36], [-0.22, -0.36], [-0.22, 0.36]]"
+        points: "[[0.65, 0.50], [0.65, -0.50], [-0.24, -0.50], [-0.24, 0.50]]"
         linear_min: 0.0005
-        linear_max: 0.08
+        linear_max: 0.05
         theta_min: -0.4
         theta_max: 0.4
       backward:
-        points: "[[0.22, 0.36], [0.22, -0.36], [-0.36, -0.36], [-0.36, 0.36]]"
+        points: "[[0.24, 0.50], [0.24, -0.50], [-0.65, -0.50], [-0.65, 0.50]]"
         linear_min: -0.04
         linear_max: -0.0005
         theta_min: -0.4
         theta_max: 0.4
       stopped:
-        points: "[[0.32, 0.32], [0.32, -0.32], [-0.32, -0.32], [-0.32, 0.32]]"
+        points: "[[0.45, 0.45], [0.45, -0.45], [-0.45, -0.45], [-0.45, 0.45]]"
         linear_min: -0.0005
         linear_max: 0.0005
         theta_min: -0.001
         theta_max: 0.001
       fallback:
-        points: "[[0.40, 0.40], [0.40, -0.40], [-0.40, -0.40], [-0.40, 0.40]]"
+        points: "[[0.65, 0.65], [0.65, -0.65], [-0.65, -0.65], [-0.65, 0.65]]"
         linear_min: -1.0
         linear_max: 1.0
         theta_min: -3.2

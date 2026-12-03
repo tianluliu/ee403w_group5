@@ -61,7 +61,7 @@ class RepoConfigFileTests(unittest.TestCase):
         self.assertEqual((c.drivetrain.left_motor_sign, c.drivetrain.right_motor_sign), (1, 1))
         self.assertEqual(c.body.footprint, ((0.2, 0.2), (0.2, -0.2), (-0.2, -0.2), (-0.2, 0.2)))
         self.assertEqual(c.body.footprint_padding_m, 0.02)
-        self.assertEqual((c.limits.max_linear_mps, c.limits.max_angular_rps), (0.08, 0.4))
+        self.assertEqual((c.limits.max_linear_mps, c.limits.max_angular_rps), (0.05, 0.4))
         self.assertEqual(c.limits.max_duty_permille, 500)
         self.assertEqual((c.limits.cmd_ttl_ms, c.limits.link_timeout_ms), (250, 500))
 
