@@ -22,7 +22,8 @@ class MotionSession:
         self.ready = self.inhibit()
         return self.ready
 
-    def update(self, command: Twist | None, *, still_fresh: Callable[[], bool] = lambda: True) -> None:
+    def update(self, command: Twist | None, *, still_fresh: Callable[[], bool] = lambda: True,
+               allow_stale_zero: Callable[[], bool] = lambda: False) -> None:
         """Drive fresh commands, including zero, within the prepared session."""
         if command is None:
             if self.active or self.ready or self.bridge.mcu_state == protocol.STATE_ARMED:
@@ -40,8 +41,10 @@ class MotionSession:
                 self.bridge.arm()
                 self.active = True
             if not still_fresh():
-                self.inhibit()
-                return
+                if not allow_stale_zero():
+                    self.inhibit()
+                    return
+                command = Twist()
             self.bridge.send_twist(command)
             if self.bridge.mcu_state != protocol.STATE_ARMED:
                 self.inhibit()

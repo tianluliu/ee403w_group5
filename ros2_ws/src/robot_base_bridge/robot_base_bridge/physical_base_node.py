@@ -17,6 +17,7 @@ from std_srvs.srv import Trigger
 from tf2_ros import TransformBroadcaster
 
 from lidar_robot import protocol
+from lidar_robot.autonomous_lease import AutonomousLease
 from lidar_robot.bridge import BridgeError, MotorBridge
 from lidar_robot.clock import SystemClock
 from lidar_robot.config import load_config
@@ -49,6 +50,9 @@ class PhysicalBase(Node):
         self._status = None
         self._fault = None
         self._operator_hold = False
+        self._lease = AutonomousLease()
+        self._session_revoke_reason = None
+        self._zero_due_to_stale_cmd = False
         self._last_command = None
         self._last_drive = None
         self._fresh_after_ns = self.get_clock().now().nanoseconds
@@ -69,6 +73,8 @@ class PhysicalBase(Node):
             self._revoke_service = self.create_service(
                 Trigger, "~/revoke_autonomous_motion", self._revoke_autonomous)
             self._subscriber = self.create_subscription(TwistStamped, "/cmd_vel", self._on_command, 1)
+            self._keepalive_sub = self.create_subscription(
+                String, "/physical/autonomous_keepalive", self._on_keepalive, 1)
 
         transport = SerialTransport(cfg.serial.arduino_port, baud=cfg.serial.arduino_baud)
         self._bridge = MotorBridge(transport, cfg, self._bridge_clock, poll_ms=2)
@@ -100,7 +106,7 @@ class PhysicalBase(Node):
                 or not math.isfinite(v) or not math.isfinite(w) or any(unused)):
             # Reject now so a subsequent valid message cannot overwrite the fault
             # before the next control poll.
-            self._clear_commands()
+            self._invalidate_authorization("invalid_cmd_vel", preserve_hold=True)
             self._session.update(None)
             return
         self._last_command = (Twist(v, w), stamp_ns, self._bridge_clock.now_ms())
@@ -120,16 +126,30 @@ class PhysicalBase(Node):
         self._last_drive = None
         self._fresh_after_ns = self.get_clock().now().nanoseconds
 
-    def _stop(self, _request, response):
-        self._operator_hold = True
+    def _invalidate_authorization(self, reason, *, preserve_hold=False):
+        self._lease.clear()
+        if not (preserve_hold and self._operator_hold and self._session_revoke_reason):
+            self._session_revoke_reason = reason
+        self._zero_due_to_stale_cmd = False
         self._clear_commands()
+
+    def _on_keepalive(self, message):
+        if not self._operator_hold and not self._fault:
+            self._lease.renew(message.data, self._bridge_clock.now_ms())
+
+    def _lease_valid(self):
+        return self._lease.valid(self._bridge_clock.now_ms())
+
+    def _stop(self, _request, response):
+        self._invalidate_authorization("operator_stop", preserve_hold=True)
+        self._operator_hold = True
         response.success = self._session.inhibit()
         response.message = ("STOP sent, DISARM acknowledged" if response.success else
                             "DISARM unconfirmed; independent Uno deadlines remain active")
         return response
 
     def _prepare(self, _request, response):
-        self._clear_commands()
+        self._invalidate_authorization("new_preparation")
         response.success = not self._fault and self._session.prepare()
         self._operator_hold = not response.success
         response.message = ("DISARM acknowledged; ready for a fresh motion command" if response.success else
@@ -138,16 +158,20 @@ class PhysicalBase(Node):
 
     def _prepare_autonomous(self, request, response):
         # An autonomous request cannot clear an operator stop or watchdog hold.
-        if self._operator_hold:
+        if self._operator_hold or self._expire_autonomous_lease(self._bridge_clock.now_ms()):
             response.success = False
             response.message = "physical base is held; autonomous preparation refused"
             return response
-        return self._prepare(request, response)
+        self._prepare(request, response)
+        if response.success:
+            # Trigger's successful response carries the opaque goal lease ID.
+            response.message = self._lease.start(self._bridge_clock.now_ms())
+        return response
 
     def _revoke_autonomous(self, _request, response):
         # The explorer may abandon an unused preparation. Acknowledging DISARM
         # cannot clear an existing operator or watchdog hold.
-        self._clear_commands()
+        self._invalidate_authorization("autonomous_goal_revoked", preserve_hold=True)
         response.success = self._session.inhibit()
         if not response.success:
             self._operator_hold = True
@@ -175,21 +199,52 @@ class PhysicalBase(Node):
         except (BridgeError, ValueError) as exc:
             self._latch_fault(exc)
 
+    def _expire_autonomous_lease(self, now):
+        if not self._lease.expired(now):
+            return False
+        self._operator_hold = True
+        self._invalidate_authorization("autonomous_lease_expired")
+        if self._session.inhibit():
+            self.get_logger().warning("Autonomous lease expired; STOP/DISARM and operator hold")
+        else:
+            self._latch_fault(BridgeError("autonomous lease expired and STOP/DISARM was unconfirmed"))
+        return True
+
     def _drive_tick(self, now):
+        if self._expire_autonomous_lease(now):
+            return
+        lease_valid = self._lease.valid(now)
+        if self._lease.token is not None and not lease_valid:
+            return
+
         command = self._current_command()
+        if lease_valid and not self._session.active and command is None:
+            return
+        self._zero_due_to_stale_cmd = lease_valid and self._session.active and command is None
+        if self._zero_due_to_stale_cmd:
+            command = Twist()
         if command is None and self._last_command is None and not self._session.active:
             # Explicit preparation may precede the first Nav2 message.
             return
         entering_zero = command == Twist() and self._last_drive != command
         if not self._session.active or command is None or entering_zero or now >= self._next_drive_ms:
-            self._session.update(command, still_fresh=lambda: self._current_command() == command)
+            if command is None and (self._session.ready or self._session.active):
+                self._session_revoke_reason = "stale_cmd_without_lease"
+            self._session.update(
+                command,
+                still_fresh=lambda: (
+                    (self._lease.token is None or self._lease_valid())
+                    and (self._current_command() == command or self._zero_due_to_stale_cmd)
+                ),
+                allow_stale_zero=self._lease_valid,
+            )
             self._last_drive = command
             self._next_drive_ms = now + self._cfg.limits.cmd_period_ms
 
     def _latch_fault(self, exc):
         self._fault = str(exc)
         self._operator_hold = True
-        self._clear_commands()
+        self._invalidate_authorization(self._fault)
         self._session.inhibit()
         self._fault_pub.publish(String(data=self._fault))
         self.get_logger().error(f"{exc}. Physical base inhibited; restart after inspection.")
@@ -223,7 +278,20 @@ class PhysicalBase(Node):
                     self._latch_fault(BridgeError("Uno watchdog reported LINK_TIMEOUT"))
             except BridgeError as exc:
                 self._latch_fault(exc)
+        now = self._bridge_clock.now_ms()
+        last_twist = self._last_command[0] if self._last_command else None
+        cmd_age = None
+        if self._last_command is not None:
+            _, stamp_ns, arrival_ms = self._last_command
+            cmd_age = max(now - arrival_ms, (self.get_clock().now().nanoseconds - stamp_ns) / 1e6)
         payload = {
+            "autonomous_lease_active": self._lease.valid(now),
+            "autonomous_lease_age_ms": self._lease.age_ms(now),
+            "last_cmd_age_ms": cmd_age,
+            "last_cmd_linear": last_twist.linear if last_twist is not None else None,
+            "last_cmd_angular": last_twist.angular if last_twist is not None else None,
+            "zero_due_to_stale_cmd": self._zero_due_to_stale_cmd,
+            "session_revoke_reason": self._session_revoke_reason,
             "device": self._cfg.serial.arduino_port,
             "encoder_snapshot": asdict(self._sample),
             "odometry": asdict(self._odometry.pose) if self._odometry else None,

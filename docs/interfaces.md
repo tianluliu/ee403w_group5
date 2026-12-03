@@ -222,14 +222,27 @@ A validated goal can wait for a fresh healthy readiness report. If health
 drops after preparation, `/physical_base/revoke_autonomous_motion` clears the
 unused authorization and acknowledges DISARM without clearing an operator
 or watchdog hold.
-An idle zero preserves existing preparation and leaves the Uno disarmed.
-A fresh zero during an active session sends zero duty immediately on the
-next control poll and refreshes it at the command cadence. The Uno remains
-armed, and the same goal can resume when Nav2 and the collision monitor
-return a fresh nonzero command. Stale, missing, or invalid input ends an
-active session with STOP and DISARM. The `/physical_base/stop` Trigger
-service also clears pending commands and holds the base until deliberate
-operator preparation. The independent Uno TTL and watchdog remain active.
+A successful autonomous preparation returns a unique lease ID in the
+Trigger response message. The explorer renews that ID on
+`/physical/autonomous_keepalive` (`std_msgs/String`, 5 Hz) from submission
+through the outer `NavigateToPose` result. The base uses steady time
+and expires the lease after 2 s without its matching heartbeat. A lease
+must receive its first heartbeat before motion. A late heartbeat or an
+old goal ID cannot restore expired or revoked authorization.
+
+While a leased session is active, a fresh zero or stale/missing command
+sets zero duty at the next control poll and refreshes it at the normal
+command cadence. A later fresh command may resume the same goal without
+another ARM. A malformed command revokes authorization immediately.
+Manual motion without a lease still disarms on stale input. Lease expiry
+and `/physical_base/stop` send STOP/DISARM and latch the hold. The Uno's
+independent drive TTL and link watchdog continue to apply if the base dies.
+
+The explorer stops heartbeats on the outer navigation result and calls
+`/physical_base/revoke_autonomous_motion`. STOP/DISARM acknowledgement
+is required before settling or suppressing the completed goal. If
+revocation is unconfirmed, exploration faults and no new goal starts.
+The service cannot clear an operator or watchdog hold.
 
 The 150 ms physical host write timeout is independent of the Uno's 250 ms
 drive TTL and 500 ms link watchdog. `/physical/encoders` includes the

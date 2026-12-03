@@ -1,0 +1,176 @@
+"""Exercise the physical drive callbacks with a clock-controlled Uno mock."""
+
+import ast
+import math
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+from _bootstrap import REPO_ROOT
+from lidar_robot import protocol
+from lidar_robot.autonomous_lease import AutonomousLease
+from lidar_robot.bridge import BridgeError
+from lidar_robot.kinematics import Twist
+import test_physical_base
+
+
+class AutonomousDriveTests(unittest.TestCase):
+    def setUp(self):
+        test_physical_base.SessionTests.setUp(self)
+        path = REPO_ROOT / "ros2_ws/src/robot_base_bridge/robot_base_bridge/physical_base_node.py"
+        source = ast.parse(path.read_text())
+        cls = next(n for n in source.body if isinstance(n, ast.ClassDef))
+        methods = {"_on_command", "_drive_tick", "_expire_autonomous_lease", "_current_command", "_clear_commands", "_invalidate_authorization",
+                   "_on_keepalive", "_lease_valid", "_stop", "_revoke_autonomous", "_prepare", "_prepare_autonomous",
+                   "_poll", "_latch_fault"}
+        cls.body = [item for item in cls.body if isinstance(item, ast.FunctionDef) and item.name in methods]
+        cls.bases = []
+        env = dict(Twist=Twist, String=SimpleNamespace, protocol=protocol, BridgeError=BridgeError, math=math)
+        exec(compile(ast.Module(body=[cls], type_ignores=[]), str(path), "exec"), env)
+        self.base = env["PhysicalBase"]()
+        base = self.base
+        base._bridge_clock = self.clock
+        base._bridge = self.bridge
+        base._lease = AutonomousLease()
+        base._session = self.session
+        base._cfg = SimpleNamespace(limits=SimpleNamespace(cmd_ttl_ms=250, cmd_period_ms=100))
+        base._fault = None
+        base._motion = True
+        base._odometry = None
+        base._operator_hold = False
+        base._fault_pub = Mock()
+        base.get_logger = Mock()
+        base._next_drive_ms = 0
+        base.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(
+            nanoseconds=1_000_000_000 + 1_000_000 * self.clock.now_ms()))
+        self.token = self.base._prepare_autonomous(None, SimpleNamespace()).message
+
+    def heartbeat(self, token=None):
+        self.base._on_keepalive(SimpleNamespace(data=token if token is not None else self.token))
+
+    def command(self, twist):
+        self.base._last_command = (twist, self.base.get_clock().now().nanoseconds,
+                                   self.clock.now_ms())
+        self.base._poll()
+
+    def arm_count(self):
+        return sum(protocol.decode(frame).cmd == "ARM" for frame in self.link.write_log)
+
+    def test_pause_and_nav2_recovery_use_the_same_arm_without_replaying_drive(self):
+        self.command(self.move)
+        self.assertEqual(self.arm_count(), 0)  # preparation alone is insufficient
+        self.heartbeat()
+        self.command(self.move)
+        self.assertGreater(self.mcu.outputs[0], 0)
+        self.assertEqual(self.arm_count(), 1)
+        self.command(Twist())
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        self.assertTrue(self.session.active)
+        self.clock.advance(100)
+        self.command(self.move)
+        self.assertGreater(self.mcu.outputs[0], 0)
+        self.clock.advance(250)
+        self.base._poll()
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        self.assertTrue(self.base._zero_due_to_stale_cmd)
+        self.assertTrue(self.session.active)
+
+        for _ in range(15):  # a seconds-long internal Nav2 Wait
+            self.clock.advance(100)
+            self.heartbeat()
+            self.base._poll()
+            self.assertEqual(self.mcu.outputs, (0, 0))
+            self.assertEqual(self.mcu.state, protocol.STATE_ARMED)
+
+        self.clock.advance(100)
+        self.command(Twist(0, 0.3))  # Spin sends opposing wheel speeds
+        self.assertLess(self.mcu.outputs[0], 0)
+        self.assertLess(self.mcu.outputs[1], 0)  # mock configuration reverses right raw polarity
+        self.clock.advance(100)
+        self.command(Twist(-0.04, 0))  # BackUp
+        self.assertLess(self.mcu.outputs[0], 0)
+        self.assertGreater(self.mcu.outputs[1], 0)
+        self.assertEqual(self.arm_count(), 1)
+
+    def test_command_expiring_during_arm_can_only_send_zero(self):
+        self.heartbeat()
+        original_arm = self.bridge.arm
+
+        def slow_arm():
+            original_arm()
+            self.clock.advance(250)
+
+        self.bridge.arm = slow_arm
+        self.command(self.move)
+        drive = protocol.decode(self.link.write_log[-1])
+        self.assertEqual(drive.cmd, "DRV")
+        self.assertEqual(drive.fields[1:3], ("0", "0"))
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        self.assertTrue(self.session.active)
+
+    def test_invalid_command_revokes_even_with_live_lease(self):
+        self.heartbeat()
+        self.command(self.move)
+        self.clock.advance(10)
+        now_ns = self.base.get_clock().now().nanoseconds
+        sec, nanosec = divmod(now_ns, 1_000_000_000)
+        axes = SimpleNamespace(x=float("nan"), y=0.0, z=0.0)
+        message = SimpleNamespace(
+            header=SimpleNamespace(stamp=SimpleNamespace(sec=sec, nanosec=nanosec), frame_id="base_link"),
+            twist=SimpleNamespace(linear=axes, angular=SimpleNamespace(x=0.0, y=0.0, z=0.0)),
+        )
+        self.base._on_command(message)
+        self.assertEqual(self.mcu.state, protocol.STATE_DISARMED)
+        self.assertEqual(self.base._session_revoke_reason, "invalid_cmd_vel")
+        self.heartbeat()
+        self.command(self.move)
+        self.assertEqual(self.arm_count(), 1)
+
+    def test_missing_heartbeat_expires_even_with_new_drive_and_late_token(self):
+        self.heartbeat()
+        self.command(self.move)
+        for _ in range(20):
+            self.clock.advance(100)
+            self.command(self.move)  # only the goal owner disappears
+        self.assertEqual(self.mcu.state, protocol.STATE_DISARMED)
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        self.assertEqual(self.base._session_revoke_reason, "autonomous_lease_expired")
+        self.heartbeat()
+        self.command(self.move)
+        self.assertEqual(self.arm_count(), 1)
+
+    def test_stop_invalidates_lease_and_cannot_be_undone_by_heartbeat(self):
+        self.heartbeat()
+        self.command(self.move)
+        result = self.base._stop(None, SimpleNamespace())
+        self.assertTrue(result.success)
+        self.heartbeat()
+        self.command(self.move)
+        self.assertEqual(self.mcu.state, protocol.STATE_DISARMED)
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        self.assertEqual(self.base._session_revoke_reason, "operator_stop")
+        self.assertTrue(self.base._revoke_autonomous(None, SimpleNamespace()).success)
+        self.assertEqual(self.base._session_revoke_reason, "operator_stop")
+        self.assertEqual(self.arm_count(), 1)
+
+    def test_unexpected_disarm_is_a_hard_fault_even_with_live_lease(self):
+        self.heartbeat()
+        self.command(self.move)
+        self.bridge.disarm()
+        self.base._poll()
+        self.base._fault_pub.publish.assert_called_once()
+        self.assertIn("unexpectedly DISARMED", self.base._fault)
+        self.assertTrue(self.base._operator_hold)
+        self.assertFalse(self.base._lease_valid())
+
+    def test_old_token_never_renews_expired_or_replaced_lease(self):
+        self.clock.advance(2000)
+        self.heartbeat()
+        self.assertFalse(self.base._lease_valid())
+        self.assertFalse(self.base._prepare_autonomous(None, SimpleNamespace()).success)
+        self.assertTrue(self.base._prepare(None, SimpleNamespace()).success)  # deliberate operator reset
+        new_token = self.base._prepare_autonomous(None, SimpleNamespace()).message
+        self.heartbeat()
+        self.assertFalse(self.base._lease_valid())
+        self.heartbeat(new_token)
+        self.assertTrue(self.base._lease_valid())

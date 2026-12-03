@@ -229,6 +229,24 @@ terminates explorer attempts with a restart-required reason. Simulation,
 SLAM, firmware, and the MCU deadlines stay at the prior settings.
 The physical performance and obstacle-avoidance rerun is pending.
 
+### Autonomous authorization through command gaps
+
+In the `6b2b8b7` run, physical RPP had only a few observed missed 10 Hz
+deadlines, Collision Monitor no longer repeatedly stopped on stale sources,
+and serial showed no timeouts, bad frames, or NAKs. Peak write and request
+times were 74 ms. The rover drove and then encountered FootprintApproach.
+Telemetry showed it armed at zero duty before dropping to DISARMED without
+an MCU fault or operator hold. The host had revoked the session after a
+command gap while the same Nav2 action was still in recovery.
+
+The explorer now renews a goal-scoped lease at 5 Hz with a two-second
+steady-time expiry. The base holds zero duty through a command gap while
+the lease stays valid. It disarms on expiry or a hard fault, and every
+outer navigation result requires acknowledged STOP/DISARM before the next
+goal. The controller, collision geometry, progress checker, and Uno
+firmware are unchanged. This lease behavior still needs the powered Pi
+rerun.
+
 ## Demo-only work
 
 A local RF2O handheld-LiDAR workspace may exist under `~/handheld_lidar_demo`. It is not part of the production architecture unless explicitly adopted.

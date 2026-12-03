@@ -21,6 +21,7 @@ import time
 
 import rclpy
 from rclpy.action import ActionClient
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import (
@@ -70,6 +71,7 @@ class ExplorerNode(Node):
     STOPPING = "STOPPING"
     COMPLETE = "COMPLETE"
     PHYSICAL_FAULT = "PHYSICAL_FAULT"
+    REVOKING = "REVOKING"
 
     def __init__(self) -> None:
         super().__init__("explorer")
@@ -116,6 +118,9 @@ class ExplorerNode(Node):
         self._motion_request = None
         self._shutting_down = False
         self._physical_nav_goal = None
+        self._lease_token = None
+        self._goal_accept_deadline = None
+        self._lease_pub = None
         if self._prepare_client is not None:
             self._motion_timer = self.create_timer(0.05, self._poll_motion_request)
 
@@ -227,6 +232,9 @@ class ExplorerNode(Node):
         self._revoke_client = None
         if self._readiness_topic:
             self._revoke_client = self.create_client(Trigger, revoke_service)
+            self._lease_pub = self.create_publisher(String, "/physical/autonomous_keepalive", 1)
+            self._lease_timer = self.create_timer(0.2, self._publish_goal_keepalive,
+                                                  clock=Clock(clock_type=ClockType.STEADY_TIME))
             self._readiness_sub = self.create_subscription(
                 String, self._readiness_topic, self._on_physical_readiness, 1)
             self._evaluation_pub = self.create_publisher(String, "/physical/frontier_timing", 10)
@@ -509,6 +517,7 @@ class ExplorerNode(Node):
     def _on_physical_base_fault(self, msg):
         if self._state == self.PHYSICAL_FAULT:
             return
+        self._lease_token = None
         self._set_state(self.PHYSICAL_FAULT, "base_fault")
         self.get_logger().error(f"PHYSICAL BASE FAULT - RESTART REQUIRED: {msg.data}")
         self._latched_goal = None
@@ -579,6 +588,7 @@ class ExplorerNode(Node):
             self.VALIDATING,
             self.WAITING_FOR_PHYSICAL_READY,
             self.NAVIGATING,
+            self.REVOKING,
         ):
             return
 
@@ -995,8 +1005,24 @@ class ExplorerNode(Node):
         if not success:
             self._fail_latched_goal(f"physical motion preparation failed: {message}")
             return
+        if self._lease_pub is not None:
+            if len(message) != 32 or any(c not in "0123456789abcdef" for c in message):
+                self._on_physical_base_fault(String(data="base preparation did not return a goal lease"))
+                return
+            self._lease_token = message
         self.get_logger().info("Physical motion prepared for frontier goal")
         self._start_navigation()
+
+    def _publish_goal_keepalive(self):
+        if self._lease_token is None or self._state != self.NAVIGATING:
+            return
+        if self._goal_accept_deadline is not None and time.monotonic() >= self._goal_accept_deadline:
+            self._on_physical_base_fault(String(data="NavigateToPose acceptance timed out"))
+            return
+        if not self._nav_client.server_is_ready():
+            self._on_physical_base_fault(String(data="NavigateToPose action server disappeared"))
+            return
+        self._lease_pub.publish(String(data=self._lease_token))
 
     def _on_completion_stop(self, success, message):
         if success:
@@ -1009,6 +1035,7 @@ class ExplorerNode(Node):
         if self._stop_client is None or self._state == self.COMPLETE or not rclpy.ok():
             return
         self._shutting_down = True
+        self._lease_token = None
         self._motion_request = None
         try:
             if self._stop_client.service_is_ready():
@@ -1021,6 +1048,7 @@ class ExplorerNode(Node):
         if self._shutting_down or self._state == self.PHYSICAL_FAULT:
             return
         if not self._physical_graph_ready():
+            self._lease_token = None
             self._wait_for_physical_ready()
             self._request_motion(self._revoke_client, self._on_revocation_stop)
             return
@@ -1054,6 +1082,11 @@ class ExplorerNode(Node):
             self._observe("navigation_start", goal=pose_fields(request.pose))
             self._diagnostic_snapshot(stamp_ns(request.pose.header.stamp), reason="navigation_start")
         self._observe("navigation_request")
+        if self._lease_token is not None:
+            self._goal_accept_deadline = time.monotonic() + 3.0
+            self._publish_goal_keepalive()
+            if self._state == self.PHYSICAL_FAULT:
+                return
         try:
             future = self._nav_client.send_goal_async(request)
         except Exception:
@@ -1064,6 +1097,7 @@ class ExplorerNode(Node):
         )
 
     def _revoke_prepared_motion(self):
+        self._lease_token = None
         if self._stop_client is not None:
             self._request_motion(self._stop_client, self._on_revocation_stop)
 
@@ -1072,6 +1106,7 @@ class ExplorerNode(Node):
             raise RuntimeError(f"Unable to revoke prepared physical motion: {message}")
 
     def _on_nav_goal_response(self, future) -> None:
+        self._goal_accept_deadline = None
         try:
             goal_handle = future.result()
         except Exception as exc:
@@ -1088,10 +1123,7 @@ class ExplorerNode(Node):
                 self._cancel_faulted_goal(goal_handle)
             return
         if not goal_handle.accepted:
-            self._revoke_prepared_motion()
-            self._fail_latched_goal(
-                "NavigateToPose rejected goal"
-            )
+            self._end_navigation(lambda: self._fail_latched_goal("NavigateToPose rejected goal"))
             return
 
         self._observe("navigation_accepted")
@@ -1122,6 +1154,25 @@ class ExplorerNode(Node):
         self._observe("navigation_result", status=wrapped.status, **result_fields(wrapped.result))
         if self._tf_diagnostics:
             self._diagnostic_snapshot(reason="navigation_result")
+        self._end_navigation(lambda: self._finish_nav_result(wrapped))
+
+    def _end_navigation(self, after_disarm):
+        self._lease_token = None
+        if self._lease_pub is None:
+            after_disarm()
+            return
+        self._set_state(self.REVOKING, "awaiting_goal_disarm")
+
+        def revoked(success, message):
+            if not success:
+                self._on_physical_base_fault(String(data=f"goal STOP/DISARM unconfirmed: {message}"))
+                return
+            self.get_logger().info("Autonomous goal revoked; STOP/DISARM confirmed")
+            after_disarm()
+
+        self._request_motion(self._revoke_client, revoked)
+
+    def _finish_nav_result(self, wrapped):
         if wrapped.status == GoalStatus.STATUS_SUCCEEDED:
             if self._latched_goal is not None:
                 x = self._latched_goal.pose.position.x

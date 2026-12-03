@@ -645,7 +645,7 @@ rover stops promptly, the service confirms DISARM, and
 `/physical/encoders` shows DISARMED with zero duty. Verify it stays
 stopped even if Nav2 still has a goal. Cancel the old goal with Ctrl-C
 in the `ros2 action send_goal` terminal before deliberately preparing
-again. Fresh zero commands hold an active session at zero duty. Stale or invalid input ends it. Use the
+again. Fresh zero commands hold a manual session at zero duty. Stale or invalid input ends that manual session. Use the
 physical motor power disconnect if the service is unavailable. Leave USB
 connected during the first floor test.
 
@@ -866,3 +866,36 @@ elapsed times, and the latest error. A hard fault logs
 `PHYSICAL BASE FAULT - RESTART REQUIRED` and stops exploration attempts.
 Inspect the fault and restart the launch deliberately. There is no
 automatic reconnect or rearm.
+
+
+#### Autonomous goal lease during Nav2 recovery
+
+Use the same full autonomous launch. Each prepared frontier gets a
+unique lease, renewed by the explorer at 5 Hz through the outer
+`NavigateToPose` action. There is no manual preparation call during
+an autonomous run.
+
+During an internal pause or recovery, stale or absent velocity commands
+should produce zero duty while a valid lease keeps an active Uno ARMED.
+A fresh command from the collision monitor can resume the same goal,
+including Spin and BackUp. The base never resends the last nonzero
+command through a gap. Invalid input, hard faults, operator STOP, and
+lease expiry still revoke and disarm. Lease expiry after two seconds
+without a matching heartbeat latches the operator hold.
+
+On an outer goal success, abort, or cancel, expect
+`Autonomous goal revoked; STOP/DISARM confirmed` before settling or
+suppressing that frontier. An unconfirmed revocation is terminal for
+the exploration run. Operator STOP remains available at any time.
+
+```bash
+ros2 topic echo /physical/encoders --field data
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```
+
+Compare `last_cmd_age_ms`, `last_cmd_linear`, `last_cmd_angular`,
+`zero_due_to_stale_cmd`, `autonomous_lease_active`, `autonomous_lease_age_ms`,
+and `session_revoke_reason` with `mcu_status`. A fresh collision-monitor
+zero shows zero duty with `zero_due_to_stale_cmd: false`. A command gap
+inside a valid lease shows zero duty with `zero_due_to_stale_cmd: true`.
+The Pi write-timeout, collision monitor and controller settings carry over.
