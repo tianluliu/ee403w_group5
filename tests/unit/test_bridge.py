@@ -235,7 +235,9 @@ class ArmAndDriveTests(unittest.TestCase):
                 self.assertEqual(rig.sent_cmds()[-1], "STOP")
 
     def test_incomplete_hardware_config_refuses_to_arm_and_sends_nothing_more(self):
-        cfg = dataclasses.replace(REAL, safety=Safety(motors_enabled=True))   # real values: unset
+        cfg = dataclasses.replace(
+            REAL, safety=Safety(motors_enabled=True),
+            drivetrain=dataclasses.replace(REAL.drivetrain, output_free_speed_rpm=None))
         rig = Rig(cfg=cfg, mcu_kwargs={"caps": p.CAP_ENCODERS})
         rig.bridge.connect()
         with self.assertRaises(IncompleteHardwareConfig) as ctx:
@@ -245,7 +247,9 @@ class ArmAndDriveTests(unittest.TestCase):
         self.assertEqual(rig.mcu.state, p.STATE_DISARMED)
 
     def test_incomplete_config_on_the_drive_path_fails_safe(self):
-        cfg = dataclasses.replace(REAL, safety=Safety(motors_enabled=True))
+        cfg = dataclasses.replace(
+            REAL, safety=Safety(motors_enabled=True),
+            drivetrain=dataclasses.replace(REAL.drivetrain, output_free_speed_rpm=None))
         rig = Rig(cfg=cfg, mcu_kwargs={"caps": p.CAP_ENCODERS})
         rig.mcu.feed(p.encode("ARM", 99))          # something else armed the MCU
         rig.bridge.connect()

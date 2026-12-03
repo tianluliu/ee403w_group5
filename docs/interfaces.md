@@ -210,9 +210,11 @@ watchdog disarm inhibits motion until the operator calls
 `/physical_base/prepare_motion` in a motion-enabled launch.
 
 The physical `/cmd_vel` uses fresh, base-relative `TwistStamped` messages.
-A fresh zero or the motion preparation service establishes the stationary
-boundary for a new session. The `/physical_base/stop` Trigger service
-clears pending commands, sends STOP and DISARM, and holds the base until
+Only the motion preparation service authorizes a new physical session.
+An idle zero preserves existing preparation. Zero or stale input during
+active motion ends the session and requires another preparation. The
+`/physical_base/stop` Trigger service clears pending commands, sends STOP
+and DISARM, and holds the base until
 explicit preparation. Zero-speed and stale-command stops leave the Uno
 disarmed. The independent Uno TTL and watchdog remain active if host
 commands or communication stop.

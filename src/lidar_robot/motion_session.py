@@ -23,14 +23,10 @@ class MotionSession:
         return self.ready
 
     def update(self, command: Twist | None, *, still_fresh: Callable[[], bool] = lambda: True) -> None:
-        """None is stale/invalid. An explicit fresh zero opens the next session."""
-        if command is None:
+        """Stop an active session on zero, stale, or invalid input. Only prepare authorizes motion."""
+        if command is None or command == Twist():
             if self.active or self.bridge.mcu_state == protocol.STATE_ARMED:
                 self.inhibit()
-            return
-        if command == Twist():
-            if self.active or not self.ready or self.bridge.mcu_state == protocol.STATE_ARMED:
-                self.prepare()
             return
         if self.active and self.bridge.mcu_state != protocol.STATE_ARMED:
             self.inhibit()

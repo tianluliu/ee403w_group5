@@ -41,8 +41,9 @@ class RepoConfigFileTests(unittest.TestCase):
 
     def test_real_config_has_no_invented_physical_values(self):
         c = load_config(REAL)
-        self.assertIsNone(c.drivetrain.output_free_speed_rpm)
-        for name in ("footprint_radius_m", "footprint", "footprint_padding_m", "length_m", "width_m"):
+        self.assertIsNone(c.drivetrain.left_motor_sign)
+        self.assertIsNone(c.drivetrain.right_motor_sign)
+        for name in ("footprint_radius_m", "length_m", "width_m"):
             self.assertIsNone(getattr(c.body, name), name)
         self.assertIsNone(c.power.battery_capacity_ah)
         self.assertEqual((c.power.battery_chemistry, c.power.battery_nominal_v), ("LiFePO4", 12.8))
@@ -55,6 +56,15 @@ class RepoConfigFileTests(unittest.TestCase):
             (c.lidar.mount_x_m, c.lidar.mount_y_m, c.lidar.mount_z_m, c.lidar.mount_yaw_rad),
             (0.0, 0.0, 0.127, 0.0),
         )
+
+    def test_real_config_has_controlled_navigation_parameters(self):
+        c = load_config(REAL)
+        self.assertEqual(c.drivetrain.output_free_speed_rpm, 76)
+        self.assertEqual(c.body.footprint, ((0.2, 0.2), (0.2, -0.2), (-0.2, -0.2), (-0.2, 0.2)))
+        self.assertEqual(c.body.footprint_padding_m, 0.02)
+        self.assertEqual((c.limits.max_linear_mps, c.limits.max_angular_rps), (0.08, 0.4))
+        self.assertEqual(c.limits.max_duty_permille, 500)
+        self.assertEqual((c.limits.cmd_ttl_ms, c.limits.link_timeout_ms), (250, 500))
 
     def test_real_config_has_confirmed_uno_wiring(self):
         c = load_config(REAL)
@@ -78,7 +88,7 @@ class IncompleteConfigReportingTests(unittest.TestCase):
 
     def test_every_scope_reports_missing_values(self):
         for scope in ALL_SCOPES:
-            if scope in ("firmware", "odometry"):
+            if scope in ("firmware", "odometry", "sim"):
                 continue
             with self.subTest(scope=scope):
                 self.assertTrue(self.real.missing(scope))
@@ -90,16 +100,18 @@ class IncompleteConfigReportingTests(unittest.TestCase):
     def test_missing_names_are_reported_not_guessed(self):
         self.assertFalse(self.real.missing("odometry"))
         self.assertIn("body.footprint_radius_m", self.real.missing("navigation"))
-        self.assertIn("drivetrain.output_free_speed_rpm", self.real.missing("sim"))
+        self.assertFalse(self.real.missing("sim"))
 
     def test_error_message_lists_the_missing_keys(self):
         with self.assertRaises(IncompleteHardwareConfig) as ctx:
             self.real.require_complete("physical_drive")
-        self.assertIn("drivetrain.output_free_speed_rpm", str(ctx.exception))
+        self.assertIn("drivetrain.left_motor_sign", str(ctx.exception))
 
     def test_open_loop_speed_refuses_to_guess(self):
+        partial = dataclasses.replace(
+            self.real, drivetrain=dataclasses.replace(self.real.drivetrain, output_free_speed_rpm=None))
         with self.assertRaises(IncompleteHardwareConfig):
-            self.real.full_duty_speed_mps()
+            partial.full_duty_speed_mps()
 
     def test_allow_mock_flag_does_not_bypass_missing_values(self):
         with self.assertRaises(IncompleteHardwareConfig):

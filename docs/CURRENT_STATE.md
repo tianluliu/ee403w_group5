@@ -56,7 +56,7 @@ and no MCU fault. `enable_motion` and motor enable were both false.
 - Final chassis dimensions and footprint.
 - Final LiDAR mounting transform.
 - Positive odometry yaw on a physical counterclockwise turn, measured straight-line scale, and effective track width.
-- First hand-pushed physical SLAM map and return-pass alignment.
+- Quantified physical SLAM return-pass alignment and powered mapping behavior.
 - Full physical `map -> odom -> base_link -> laser` chain.
 - Full autonomous hardware run.
 - Formal 90% coverage acceptance test.
@@ -143,15 +143,22 @@ Then tune exploration and compare against the baseline.
 ## Physical integration priority
 
 1. Verify positive yaw on a manual counterclockwise turn and check the provisional static LiDAR transform.
-2. Validate physical SLAM while manually pushing the rover.
-3. Measure the outer footprint, including tire-to-tire width, and verify motor polarity and drive calibration before powered testing.
-4. Validate Nav2 and collision monitoring before progressing beyond frontier preview.
+2. Verify each raw motor polarity with both wheels raised and check the temporary envelope.
+3. Validate controlled powered Nav2, collision monitoring, and STOP before enabling exploration.
+4. Refine drive calibration and measure the final outer footprint.
 
 Initial calibration uses a 0.045 m wheel radius, 0.3488 m wheel-center
 track, and 8,400 counts per output turn with forward encoder signs +1
 left and −1 right. The LiDAR mount is provisionally (0, 0, 0.127) m with
 zero yaw. The existing `uno-1.1` image supports this configuration.
-The final Nav2 footprint remains unset.
+Manual physical SLAM is provisionally validated by the team. The C1 scan
+stayed visible in the map frame, the map updated at about 0.500 Hz while
+rolling, and odometry published at about 30.3 Hz. The team reported no
+obvious TF or SLAM failure and clean Uno diagnostics. The controlled Nav2
+configuration now has a temporary 0.40 m square footprint with 0.02 m
+padding, the Pololu #4756 nominal 76 RPM, and 0.08 m/s and 0.4 rad/s host
+limits. Both raw motor signs still require a wheels-up check. Powered
+Nav2 and obstacle avoidance remain unverified.
 
 ## Demo-only work
 
@@ -259,5 +266,5 @@ SLAM and Nav2 YAML parsed and passed configuration checks. `git diff --check`
 passed.
 
 See the [runbook](RUNBOOK.md#physical-robot-bringup-on-the-pi) for the raw probe,
-reflash, measurement and acceptance steps. The team verified motor-disabled hardware bringup on the Pi. Physical SLAM
-and the powered ROS path require their own validation.
+reflash, measurement and acceptance steps. The team verified motor-disabled hardware bringup and provisionally validated
+hand-pushed SLAM on the Pi. Powered ROS checks are pending.

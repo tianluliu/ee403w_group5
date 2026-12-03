@@ -175,10 +175,13 @@ class SessionTests(unittest.TestCase):
     def commands(self):
         return [protocol.decode(frame).cmd for frame in self.link.write_log]
 
-    def test_watchdog_disarm_requires_a_fresh_stationary_boundary(self):
+    def test_watchdog_disarm_requires_explicit_preparation(self):
+        self.session.update(self.move)
+        self.session.update(Twist())
         self.session.update(self.move)
         self.assertNotIn("ARM", self.commands())
-        self.session.update(Twist())
+        self.assertTrue(self.session.prepare())
+        self.session.update(Twist())  # idle zeros must not consume explicit preparation
         self.session.update(self.move)
         left, right = self.mcu.outputs
         self.assertGreater(left, 0)
@@ -190,7 +193,23 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.commands().count("ARM"), 1)
         self.session.update(Twist())
         self.session.update(self.move)
+        self.assertEqual(self.commands().count("ARM"), 1)
+        self.assertTrue(self.session.prepare())
+        self.session.update(self.move)
         self.assertEqual(self.commands().count("ARM"), 2)
+
+    def test_zero_or_operator_stop_ends_session_without_preparing_another(self):
+        for end_session in (lambda: self.session.update(Twist()), self.session.inhibit):
+            with self.subTest(end_session=end_session):
+                self.assertTrue(self.session.prepare())
+                self.session.update(self.move)
+                end_session()
+                self.assertEqual(self.commands()[-2:], ["STOP", "DISARM"])
+                self.assertEqual(self.mcu.outputs, (0, 0))
+                before = list(self.commands())
+                self.session.update(Twist())
+                self.session.update(self.move)
+                self.assertEqual(self.commands(), before)
 
     def test_stale_while_arming_and_stale_active_stream(self):
         self.session.prepare()
@@ -253,11 +272,13 @@ class PhysicalConfigTests(unittest.TestCase):
     def test_real_config_allows_calibrated_sensors_and_refuses_mock(self):
         for scope in ("physical_odometry", "physical_lidar", "physical_navigation", "physical_drive"):
             with self.subTest(scope=scope):
-                if scope in ("physical_odometry", "physical_lidar"):
+                if scope != "physical_drive":
                     REAL.require_complete(scope)
                 else:
-                    with self.assertRaises(IncompleteHardwareConfig):
+                    with self.assertRaises(IncompleteHardwareConfig) as ctx:
                         REAL.require_complete(scope)
+                    self.assertCountEqual(ctx.exception.missing,
+                                          ["drivetrain.left_motor_sign", "drivetrain.right_motor_sign"])
                 with self.assertRaisesRegex(IncompleteHardwareConfig, "mock configuration"):
                     MOCK.require_complete(scope)
         self.assertFalse(REAL.safety.motors_enabled)

@@ -145,7 +145,7 @@ local_costmap:
       width: 3
       height: 3
       resolution: 0.05
-      footprint: "[]" # Replaced from the measured robot.toml polygon at launch.
+      footprint: "[]" # Replaced from the physical configuration polygon at launch.
       footprint_padding: 0.0
       plugins:
       - voxel_layer
@@ -186,7 +186,7 @@ global_costmap:
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_link
-      footprint: "[]" # Replaced from the measured robot.toml polygon at launch.
+      footprint: "[]" # Replaced from the physical configuration polygon at launch.
       footprint_padding: 0.0
       resolution: 0.05
       track_unknown_space: true

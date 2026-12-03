@@ -16,8 +16,8 @@
 motors_enabled = false
 
 [limits]                     # [PROPOSED] conservative bring-up limits
-max_linear_mps    = 0.15
-max_angular_rps   = 0.6
+max_linear_mps    = 0.08
+max_angular_rps   = 0.4
 max_duty_permille = 500      # hard cap on open-loop PWM duty (1000 = 100 %)
 cmd_period_ms     = 100      # host resends the drive command at this period
 cmd_ttl_ms        = 250      # Arduino zeroes motors if no fresh command within this time
@@ -26,7 +26,7 @@ link_timeout_ms   = 500      # Arduino disarms if NO valid frame at all within t
 [drivetrain]
 wheel_radius_m = 0.045      # preliminary, both wheel diameters measured at 90 mm
 track_width_m = 0.3488      # measured wheel-center to wheel-center
-# output_free_speed_rpm = ?   # from the actual gearmotor part number/datasheet at the supply voltage
+output_free_speed_rpm = 76.0  # Pololu #4756 nominal unloaded output speed at 12 V
 # left_motor_sign  = ?  # +/-1: physical forward command
 # right_motor_sign = ?
 open_loop_derate = 0.7       # [PROPOSED] fraction of free speed achievable under load; calibrate in Phase 2
@@ -39,9 +39,15 @@ right_sign = -1             # forward raw delta -25291 over 3 turns
 
 [body]
 # Provisional description: square plate ≈0.31 m long, body ≈0.152 m high.
-# Wheels extend outside the plate. Measure outer tire-to-tire width for Nav2.
-# footprint = [[x, y], ...]  # measured convex outline about base_link in metres
-# footprint_padding_m = ?    # positive clearance margin beyond measured outline
+# Temporary controlled-test envelope centered at base_link. Verify all rigid
+# parts fit inside it before the floor test. Measure the final outline later.
+footprint = [
+  [ 0.20,  0.20],
+  [ 0.20, -0.20],
+  [-0.20, -0.20],
+  [-0.20,  0.20],
+]
+footprint_padding_m = 0.02
 # footprint_radius_m = ?    # circumscribed radius of chassis about base_link, measure
 # length_m = ?
 # width_m  = ?

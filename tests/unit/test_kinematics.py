@@ -200,7 +200,7 @@ class ConfigDrivenPipelineTests(unittest.TestCase):
 
     def test_partial_hardware_values_still_refuse(self):
         partial = dataclasses.replace(
-            REAL, drivetrain=dataclasses.replace(REAL.drivetrain, wheel_radius_m=0.04, track_width_m=0.2))
+            REAL, drivetrain=dataclasses.replace(REAL.drivetrain, output_free_speed_rpm=None))
         with self.assertRaises(IncompleteHardwareConfig) as ctx:
             k.twist_to_drive(partial, Twist(0.1, 0.0))
         self.assertEqual(ctx.exception.missing, ["drivetrain.output_free_speed_rpm"])

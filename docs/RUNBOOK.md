@@ -382,10 +382,9 @@ change, then compare against the measured turn angle. Diagnostics report
 the latest sampled deltas, so watch them while the wheels are turning.
 
 The hardware launch owns `odom -> base_link` and publishes
-`base_link -> laser` through the static mount. The final Nav2 footprint
-and padding are unset. Measure the complete outer outline, including
-tire-to-tire width, before starting physical navigation. The 0.3488 m
-track already exceeds the approximate plate width.
+`base_link -> laser` through the static mount. The controlled floor test uses the temporary footprint below. Measure the
+complete outer outline, including tire-to-tire width, before final navigation
+calibration. The 0.3488 m track already exceeds the approximate plate width.
 
 Repeat the independent wheels-up safety sequence from
 [physical test procedures](test_procedures.md#physical-integration-checks)
@@ -519,27 +518,161 @@ ros2 bag info "$HOME/rover-runs/physical-slam/run-01/bag"
 Retain the entire bag directory with the launch log, ROS logs, parameters,
 and notes. Keep `restamp_tf: false` for this baseline.
 
-### Physical navigation and frontier preview
+### First controlled powered Nav2 test
 
-Once manual SLAM is verified and the polygon measured, start Nav2 in
-motor-disabled mode and inspect the collision monitor and both costmaps.
+The team provisionally validated hand-pushed physical SLAM. Keep its live
+sensor and TF setup and `restamp_tf: false`. Keep the frontier explorer off.
+The temporary centered footprint is 0.40 × 0.40 m with 0.02 m padding.
+With the rover unpowered, check that the tire and rigid protrusion envelope
+fits inside the unpadded square. Measure the final footprint later.
+
+The host and Nav2 limit initial commands to 0.08 m/s forward and 0.4 rad/s.
+The velocity smoother limits reverse to 0.04 m/s. Keep the existing
+acceleration limits, Uno 500‰ duty cap, command TTL and link watchdog.
+Pololu #4756 is rated at 76 RPM unloaded at 12 V. Actual speed is open-loop
+and still needs a floor measurement. [Pololu motor specifications](https://www.pololu.com/product/4756/specs)
+
+#### Establish the raw motor signs with wheels raised
+
+Previous bench tests demonstrate motion but leave the positive-duty
+direction of each channel ambiguous. The hand-rolled encoder signs do
+not establish motor polarity. Keep the chassis supported with both
+wheels clear and an operator at the motor power disconnect. Stop every
+other hardware or Nav2 launch. Use the Pi terminal setup above in each
+terminal. Make a disposable **wheels-up-only** config that uses +1 for
+both raw motor commands and leaves the repository config disabled.
 
 ```bash
-ros2 launch robot_bringup physical_nav.launch.py
-# Other terminal
-ros2 param get /local_costmap/local_costmap footprint
-ros2 param get /global_costmap/global_costmap footprint
-ros2 topic info /cmd_vel --verbose
-ros2 topic echo /collision_monitor_state
+bench_cfg="$(mktemp -d)/wheels-up.toml"
+sed -e 's/^motors_enabled = false$/motors_enabled = true/' \
+    -e 's/^# left_motor_sign .*/left_motor_sign = 1/' \
+    -e 's/^# right_motor_sign .*/right_motor_sign = 1/' \
+    config/robot.toml > "$bench_cfg"
+ros2 launch robot_bringup physical_hardware.launch.py config_path:="$bench_cfg" enable_motion:=true
 ```
 
-Both footprints should match the measured polygon, with padding configured
-in both costmaps. The collision monitor should be the only `/cmd_vel`
-publisher in navigation mode. An eventual powered Nav2 validation requires
-the calibrated motion config, `enable_motion:=true manual_slam_validated:=true`,
-and an explicit preparation at rest. Validate clearance and stop behavior
-before progressing.
+Run these in a second terminal. The opposite angular components isolate one
+wheel at the measured track width. Observe the powered wheel during the
+half-second pulse. Call STOP after each test. If the wheel barely moves,
+leave its sign unresolved until you can verify its direction on the stand.
 
-After Nav2 validation, preview the frontier goals with
-`ros2 launch robot_bringup physical_explore.launch.py`. This profile starts
-the explorer in dry-run mode and holds physical motion disabled.
+```bash
+ros2 service call /physical_base/prepare_motion std_srvs/srv/Trigger '{}'
+ros2 topic pub --times 5 -r 10 /cmd_vel geometry_msgs/msg/TwistStamped \
+  '{header: {stamp: now, frame_id: base_link}, twist: {linear: {x: 0.025}, angular: {z: -0.14335}}}'
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+
+ros2 service call /physical_base/prepare_motion std_srvs/srv/Trigger '{}'
+ros2 topic pub --times 5 -r 10 /cmd_vel geometry_msgs/msg/TwistStamped \
+  '{header: {stamp: now, frame_id: base_link}, twist: {linear: {x: 0.025}, angular: {z: 0.14335}}}'
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```
+
+The first pulse checks the left wheel and the second checks the right.
+Record +1 if that wheel turned physically forward, otherwise −1 if it
+turned backward. Verify the corrected signs give two physically forward
+wheels and positive normalized encoder motion on the stand. Verify STOP
+and the DISARMED diagnostic. End the wheels-up launch with Ctrl-C.
+
+#### Deliberately enable the floor-test config
+
+Enter the two measured signs when prompted. Use a separate local file and
+leave the tracked config disabled. Rebuild `robot_base_bridge` and
+`robot_bringup` and source the updated workspace after switching commits.
+
+```bash
+read -r -p 'Verified left motor sign (+1 or -1): ' left_sign
+read -r -p 'Verified right motor sign (+1 or -1): ' right_sign
+left_sign="${left_sign#+}"
+right_sign="${right_sign#+}"
+floor_cfg="$HOME/.config/ee403w/robot-powered-nav.toml"
+if [[ "$left_sign" =~ ^-?1$ && "$right_sign" =~ ^-?1$ ]]; then
+  mkdir -p "$(dirname "$floor_cfg")"
+  sed -e 's/^motors_enabled = false$/motors_enabled = true/' \
+      -e "s/^# left_motor_sign .*/left_motor_sign = $left_sign/" \
+      -e "s/^# right_motor_sign .*/right_motor_sign = $right_sign/" \
+      config/robot.toml > "$floor_cfg"
+  ros2 launch robot_bringup physical_nav.launch.py config_path:="$floor_cfg" \
+    enable_motion:=true manual_slam_validated:=true
+else
+  printf 'Enter verified motor signs before launching.\n' >&2
+fi
+```
+
+Before sending a goal, check live SLAM, pose, costmaps, and the command path.
+In navigation mode only the collision monitor should publish `/cmd_vel`.
+Inspect the `geometry_msgs/msg/TwistStamped` endpoint and verify no
+simulator, raw command publisher, or explorer is running.
+
+```bash
+ros2 lifecycle get /collision_monitor
+ros2 topic info /cmd_vel --verbose
+ros2 param get /local_costmap/local_costmap footprint
+ros2 param get /global_costmap/global_costmap footprint
+ros2 param get /local_costmap/local_costmap footprint_padding
+ros2 param get /global_costmap/global_costmap footprint_padding
+ros2 topic hz /scan
+ros2 topic hz /odom
+ros2 topic hz /map
+ros2 run tf2_ros tf2_echo map base_link
+```
+
+#### Test A — straight goal and STOP
+
+On clear open floor, use the current `map -> base_link` pose to choose
+a goal 0.5 m directly ahead. For current `(x, y, yaw)`, use goal
+`(x + 0.5 cos(yaw), y + 0.5 sin(yaw))` and keep the current heading.
+The example below applies only when the measured start is near
+`(0, 0, 0)`. Prepare at rest, then send the goal.
+
+```bash
+ros2 service call /physical_base/prepare_motion std_srvs/srv/Trigger '{}'
+ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
+  '{pose: {header: {frame_id: map}, pose: {position: {x: 0.5, y: 0.0}, orientation: {w: 1.0}}}}' --feedback
+```
+
+Verify physical forward movement, increasing odometry x from an
+odom-aligned start, and slow controlled travel. Keep this STOP call
+ready in a separate terminal. Stop immediately if direction, speed,
+or clearance is wrong.
+
+```bash
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```
+
+#### Test B — obstacle avoidance
+
+Use a large stationary box that intersects the scan plane, with ample
+clearance on both sides. Place the goal beyond it. Before preparing, confirm
+the box appears on `/scan` and in the local and global costmaps. Confirm
+the collision monitor is active. Prepare and send the goal only with an
+operator at the physical stop. Watch `/plan` for a route around the box
+and keep the rover clear of it. Live SLAM should continue updating. A
+collision-monitor zero ends the physical motion session. If the rover
+stops or a safe route is unavailable, cancel the goal and inspect before
+another deliberate preparation.
+
+#### Test C — stop and no resume
+
+During controlled slow motion call `/physical_base/stop`. Verify the
+rover stops promptly, the service confirms DISARM, and
+`/physical/encoders` shows DISARMED with zero duty. Verify it stays
+stopped even if Nav2 still has a goal. Cancel the old goal with Ctrl-C
+in the `ros2 action send_goal` terminal before deliberately preparing
+again. Zero and stale commands cannot authorize a new session. Use the
+physical motor power disconnect if the service is unavailable. Leave USB
+connected during the first floor test.
+
+#### Foxglove
+
+Launch `ros2 launch foxglove_bridge foxglove_bridge_launch.xml` and connect
+to `ws://<PI-IP>:8765`. Set the 3D panel to top-down with fixed frame
+`map`. Enable `/map`, `/scan`, `/odom`, TF, `/plan`, and
+`/local_costmap/costmap` and `/global_costmap/costmap`. The corresponding
+`/local_costmap/published_footprint` and `/global_costmap/published_footprint`
+show the envelopes. Use a second panel for costmaps if overlays obscure
+the map. Add Raw Messages panels for `/collision_monitor_state`,
+`/physical/encoders`, and `/diagnostics`. MPPI visualization is off for
+the initial Pi load. If enabled for a later diagnostic, Jazzy can
+publish `/optimal_trajectory`, `/transformed_global_plan`, and
+`/trajectories`. Keep frontier exploration off for this milestone.

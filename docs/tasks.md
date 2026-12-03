@@ -93,7 +93,10 @@ After baseline metrics exist:
 - [ ] verify positive yaw on a hand-pushed counterclockwise turn
 - [ ] refine radius with a measured straight roll and track width with a measured full turn
 - [ ] verify sole TF ownership in the full physical SLAM graph
-- [ ] record the first hand-pushed SLAM run and check return-pass map alignment
+- [x] provisionally validate hand-pushed physical SLAM on the Pi
+- [ ] record quantified return-pass map alignment
+- [ ] verify both raw motor polarities on the stand
+- [ ] validate controlled powered straight goal, obstacle avoidance, and STOP with live SLAM
 - [ ] tune physical Nav2 footprint, limits, costmaps, and controller
 - [x] wire physical collision monitor as the final velocity publisher
 - [ ] validate collision monitoring on the rover
