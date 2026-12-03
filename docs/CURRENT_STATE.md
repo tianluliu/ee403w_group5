@@ -211,6 +211,24 @@ revocation before trying again. `/physical/frontier_timing` reports the
 evaluation and per-stage runtimes for comparison on the next Pi run.
 Movement and full-load performance of this revision remain unverified.
 
+### Powered navigation load and scan-age stops
+
+On the `5df02e0` Pi run the rover prepared, armed and moved under its
+first frontier goal. Collision Monitor then rejected C1 samples about
+0.357–0.483 s old against a 0.35 s gate. At the same time the 10 Hz
+physical MPPI controller missed deadlines, with logged rates as low
+as 1.8 Hz. A serial write timeout during recovery latched the base.
+The logs do not prove that CPU scheduling caused that serial timeout.
+
+The next physical configuration keeps the 10 Hz target and replaces
+MPPI with Regulated Pure Pursuit and the local voxel layer with a
+planar obstacle layer. Collision Monitor retains its geometric stop
+checks with a finite 0.75 s scan-age limit. Host writes have a 150 ms
+timeout and diagnostic timing. A latched physical-base fault now
+terminates explorer attempts with a restart-required reason. Simulation,
+SLAM, firmware, and the MCU deadlines stay at the prior settings.
+The physical performance and obstacle-avoidance rerun is pending.
+
 ## Demo-only work
 
 A local RF2O handheld-LiDAR workspace may exist under `~/handheld_lidar_demo`. It is not part of the production architecture unless explicitly adopted.

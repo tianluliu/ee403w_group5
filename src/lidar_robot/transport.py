@@ -55,7 +55,7 @@ class SerialTransport(Transport):
         try:
             self._port = serial_factory(
                 port=device, baudrate=baud, bytesize=8, parity="N", stopbits=1,
-                timeout=0, write_timeout=0.05, exclusive=True,
+                timeout=0, write_timeout=0.15, exclusive=True,
             )
             # Opening the Uno's USB serial often resets it via DTR.
             (clock or SystemClock()).sleep_ms(2000)

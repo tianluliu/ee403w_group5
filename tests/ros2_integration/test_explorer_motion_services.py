@@ -40,3 +40,11 @@ class ExplorerMotionServiceTests(unittest.TestCase):
         self.assertTrue(base._operator_hold)
         base._session.inhibit.assert_called_once()
         base._clear_commands.assert_called_once()
+
+    def test_latched_base_fault_blocks_even_manual_preparation(self):
+        base = SimpleNamespace(_fault="serial write: Write timeout", _operator_hold=False,
+                               _session=SimpleNamespace(prepare=Mock()), _clear_commands=Mock())
+        response = Trigger.Response()
+        self.assertFalse(PhysicalBase._prepare(base, Trigger.Request(), response).success)
+        self.assertTrue(base._operator_hold)
+        base._session.prepare.assert_not_called()

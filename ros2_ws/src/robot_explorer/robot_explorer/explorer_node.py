@@ -69,6 +69,7 @@ class ExplorerNode(Node):
     WAITING_FOR_PHYSICAL_READY = "WAITING_FOR_PHYSICAL_READY"
     STOPPING = "STOPPING"
     COMPLETE = "COMPLETE"
+    PHYSICAL_FAULT = "PHYSICAL_FAULT"
 
     def __init__(self) -> None:
         super().__init__("explorer")
@@ -114,6 +115,7 @@ class ExplorerNode(Node):
         self._stop_client = self.create_client(Trigger, stop_service) if stop_service else None
         self._motion_request = None
         self._shutting_down = False
+        self._physical_nav_goal = None
         if self._prepare_client is not None:
             self._motion_timer = self.create_timer(0.05, self._poll_motion_request)
 
@@ -228,6 +230,8 @@ class ExplorerNode(Node):
             self._readiness_sub = self.create_subscription(
                 String, self._readiness_topic, self._on_physical_readiness, 1)
             self._evaluation_pub = self.create_publisher(String, "/physical/frontier_timing", 10)
+            self._base_fault_sub = self.create_subscription(
+                String, "/physical/base_fault", self._on_physical_base_fault, map_qos)
 
         self._path_client = ActionClient(
             self,
@@ -502,6 +506,30 @@ class ExplorerNode(Node):
         snapshot = json.loads(msg.data)
         self._physical_snapshot = snapshot
 
+    def _on_physical_base_fault(self, msg):
+        if self._state == self.PHYSICAL_FAULT:
+            return
+        self._set_state(self.PHYSICAL_FAULT, "base_fault")
+        self.get_logger().error(f"PHYSICAL BASE FAULT - RESTART REQUIRED: {msg.data}")
+        self._latched_goal = None
+        self._reset_candidate()
+        if self._motion_request is not None:
+            self._motion_request[1].cancel()
+            self._motion_request = None
+        self._request_motion(self._stop_client, self._on_fault_stop)
+        if self._physical_nav_goal is not None:
+            self._cancel_faulted_goal(self._physical_nav_goal)
+
+    def _cancel_faulted_goal(self, goal_handle):
+        try:
+            goal_handle.cancel_goal_async()
+        except Exception as exc:
+            self.get_logger().warning(f"Faulted Nav2 goal cancellation unconfirmed: {exc}")
+
+    def _on_fault_stop(self, success, message):
+        if not success:
+            self.get_logger().warning(f"Fault STOP/DISARM unconfirmed: {message}")
+
     def _physical_blockers(self):
         if not self._readiness_topic:
             return []
@@ -537,7 +565,7 @@ class ExplorerNode(Node):
         return result
 
     def _evaluate(self) -> None:
-        if self._state == self.COMPLETE:
+        if self._state in (self.COMPLETE, self.PHYSICAL_FAULT):
             return
         if self._state == self.STOPPING:
             if self._motion_request is None:
@@ -840,6 +868,8 @@ class ExplorerNode(Node):
         )
 
     def _on_path_goal_response(self, future) -> None:
+        if self._state == self.PHYSICAL_FAULT:
+            return
         try:
             goal_handle = future.result()
         except Exception as exc:
@@ -860,6 +890,8 @@ class ExplorerNode(Node):
         )
 
     def _on_path_result(self, future) -> None:
+        if self._state == self.PHYSICAL_FAULT:
+            return
         try:
             wrapped = future.result()
         except Exception as exc:
@@ -986,7 +1018,7 @@ class ExplorerNode(Node):
             self.get_logger().warning(f"Shutdown STOP unconfirmed: {exc}")
 
     def _start_navigation(self) -> None:
-        if self._shutting_down:
+        if self._shutting_down or self._state == self.PHYSICAL_FAULT:
             return
         if not self._physical_graph_ready():
             self._wait_for_physical_ready()
@@ -1043,12 +1075,18 @@ class ExplorerNode(Node):
         try:
             goal_handle = future.result()
         except Exception as exc:
+            if self._state == self.PHYSICAL_FAULT:
+                return
             self._revoke_prepared_motion()
             self._fail_latched_goal(
                 f"navigation request failed: {exc}"
             )
             return
 
+        if self._state == self.PHYSICAL_FAULT:
+            if goal_handle.accepted:
+                self._cancel_faulted_goal(goal_handle)
+            return
         if not goal_handle.accepted:
             self._revoke_prepared_motion()
             self._fail_latched_goal(
@@ -1061,12 +1099,17 @@ class ExplorerNode(Node):
             "Autonomous navigation goal accepted"
         )
 
+        if self._readiness_topic:
+            self._physical_nav_goal = goal_handle
         result_future = goal_handle.get_result_async()
         result_future.add_done_callback(
             self._on_nav_result
         )
 
     def _on_nav_result(self, future) -> None:
+        self._physical_nav_goal = None
+        if self._state == self.PHYSICAL_FAULT:
+            return
         try:
             wrapped = future.result()
         except Exception as exc:

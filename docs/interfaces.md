@@ -22,6 +22,7 @@ Status: current software interfaces for the documented baseline. Simulation/ROS 
 | `/cmd_vel` | `geometry_msgs/TwistStamped` | physical collision monitor or manual operator in hardware-only mode | `physical_base` | motion opt-in |
 | `/odom` | `nav_msgs/Odometry` | `mock_robot_node` or `physical_base`, depending on launch | Nav2/TF consumers | physical path requires calibration |
 | `/physical/encoders` | `std_msgs/String` JSON | `physical_base` at 1 Hz | operator | raw counts, wheel-forward deltas and velocities, pose, link/MCU state |
+| `/physical/base_fault` | `std_msgs/String`, transient local | `physical_base` on hard fault | autonomous explorer and operator | latched restart-required fault reason |
 | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | `physical_base` at 1 Hz | operator | Uno health |
 | `/map` | `nav_msgs/OccupancyGrid` | SLAM Toolbox | Nav2, explorer, visualization | implemented |
 | `/tf` | `tf2_msgs/TFMessage` | SLAM/odometry publishers | all TF consumers | implemented |
@@ -229,6 +230,16 @@ return a fresh nonzero command. Stale, missing, or invalid input ends an
 active session with STOP and DISARM. The `/physical_base/stop` Trigger
 service also clears pending commands and holds the base until deliberate
 operator preparation. The independent Uno TTL and watchdog remain active.
+
+The 150 ms physical host write timeout is independent of the Uno's 250 ms
+drive TTL and 500 ms link watchdog. `/physical/encoders` includes the
+latest and maximum write and request elapsed times in milliseconds, plus
+the most recent serial error. A request attempt includes the write and
+reply wait, or the elapsed time until failure. A hard transport failure or
+unexpected DISARM latches the base and publishes `/physical/base_fault`.
+The autonomous explorer stops attempting goals, cancels outstanding
+navigation when possible, and requests STOP/DISARM. Restart after
+inspection to clear the base fault.
 
 ## 7. Simulation/control interfaces
 

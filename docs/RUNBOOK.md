@@ -658,10 +658,9 @@ to `ws://<PI-IP>:8765`. Set the 3D panel to top-down with fixed frame
 `/local_costmap/published_footprint` and `/global_costmap/published_footprint`
 show the envelopes. Use a second panel for costmaps if overlays obscure
 the map. Add Raw Messages panels for `/collision_monitor_state`,
-`/physical/encoders`, and `/diagnostics`. MPPI visualization is off for
-the initial Pi load. If enabled for a later diagnostic, Jazzy can
-publish `/optimal_trajectory`, `/transformed_global_plan`, and
-`/trajectories`. Keep frontier exploration off for this milestone.
+`/physical/encoders`, and `/diagnostics`. Physical Regulated Pure Pursuit
+also publishes `/received_global_plan`, `/lookahead_point`, and
+`/lookahead_collision_arc`.
 
 
 ### First powered autonomous mapping run
@@ -828,3 +827,42 @@ overload. If the local scan-time lookup fails, resolve that first. If it
 stays healthy while outgoing `map -> odom` consistently lags under full
 load, use that evidence to evaluate a physical-only SLAM restamp trial.
 The current rerun retains `restamp_tf: false` and the original scan stamps.
+
+
+#### Physical load retry after scan-age stops
+
+The powered launch uses physical Regulated Pure Pursuit at a 10 Hz target,
+a planar local ObstacleLayer, and a finite 0.75 s Collision Monitor scan-age
+limit at both the monitor and source. RPP collision checking runs in addition
+to the downstream footprint approach monitor. The physical speed limits,
+smoother acceleration limits, footprint, and SLAM settings carry over.
+
+Install the Jazzy controller plugin before the retry if needed.
+
+```bash
+sudo apt install ros-jazzy-nav2-regulated-pure-pursuit-controller
+```
+
+Use the same autonomous launch and local powered TOML. In separate sourced
+terminals verify the live configuration and monitor navigation.
+
+```bash
+ros2 param get /controller_server FollowPath.plugin
+ros2 param get /local_costmap/local_costmap plugins
+ros2 param get /collision_monitor source_timeout
+ros2 param get /collision_monitor scan.source_timeout
+ros2 topic info /cmd_vel --verbose
+ros2 topic hz /scan
+ros2 topic hz /cmd_vel_nav
+ros2 topic echo /physical/encoders --field data
+ros2 topic echo /physical/base_fault --qos-durability transient_local
+```
+
+Read the controller rate while a goal is driving. Continue capturing
+`/physical/timing` and the Nav2 logs. Compare measured source age with
+0.75 s and check that control stays near 10 Hz without sustained misses.
+The base diagnostics report latest and maximum serial write and request
+elapsed times, and the latest error. A hard fault logs
+`PHYSICAL BASE FAULT - RESTART REQUIRED` and stops exploration attempts.
+Inspect the fault and restart the launch deliberately. There is no
+automatic reconnect or rearm.

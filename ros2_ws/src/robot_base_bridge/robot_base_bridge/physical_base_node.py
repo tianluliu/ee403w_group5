@@ -11,6 +11,7 @@ from nav_msgs.msg import Odometry
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import TransformBroadcaster
@@ -53,6 +54,9 @@ class PhysicalBase(Node):
         self._fresh_after_ns = self.get_clock().now().nanoseconds
         self._next_drive_ms = 0
         self._diag = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
+        fault_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                               durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self._fault_pub = self.create_publisher(String, "/physical/base_fault", fault_qos)
         self._encoder_debug = self.create_publisher(String, "/physical/encoders", 10)
         self._stop_service = self.create_service(Trigger, "~/stop", self._stop)
         if self._odometry is not None:
@@ -164,9 +168,7 @@ class PhysicalBase(Node):
             if self._sample.state == protocol.STATE_ARMED and not self._session.active:
                 raise BridgeError("unexpected armed Uno outside a physical motion session")
             if self._session.active and self._sample.state == protocol.STATE_DISARMED:
-                self._operator_hold = True
-                self._session.inhibit()
-                self._clear_commands()
+                self._latch_fault(BridgeError("Uno unexpectedly DISARMED during motion (check watchdog/link)"))
                 return
             if self._motion and not self._operator_hold:
                 self._drive_tick(now)
@@ -185,9 +187,11 @@ class PhysicalBase(Node):
             self._next_drive_ms = now + self._cfg.limits.cmd_period_ms
 
     def _latch_fault(self, exc):
+        self._fault = str(exc)
+        self._operator_hold = True
         self._clear_commands()
         self._session.inhibit()
-        self._fault = str(exc)
+        self._fault_pub.publish(String(data=self._fault))
         self.get_logger().error(f"{exc}. Physical base inhibited; restart after inspection.")
 
     def _publish_odom(self, stamp, pose):
@@ -215,6 +219,8 @@ class PhysicalBase(Node):
         if not self._fault:
             try:
                 self._status = self._bridge.stat()
+                if self._status.fault == protocol.FAULT_LINK_TIMEOUT:
+                    self._latch_fault(BridgeError("Uno watchdog reported LINK_TIMEOUT"))
             except BridgeError as exc:
                 self._latch_fault(exc)
         payload = {
@@ -223,6 +229,7 @@ class PhysicalBase(Node):
             "odometry": asdict(self._odometry.pose) if self._odometry else None,
             "mcu_status": asdict(self._status),
             "serial_statistics": asdict(self._bridge.stats),
+            "serial_last_error": self._bridge.last_error,
             "motion_enabled": self._motion,
             "motion_session_active": self._session.active,
             "operator_hold": self._operator_hold,

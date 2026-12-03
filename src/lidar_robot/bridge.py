@@ -75,6 +75,10 @@ class BridgeStats:
     stale_replies: int = 0      # valid replies to some other sequence number
     bad_frame_naks: int = 0     # MCU said our frame arrived corrupted
     naks: int = 0
+    last_write_ms: int = 0
+    max_write_ms: int = 0
+    last_request_ms: int = 0
+    max_request_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -274,13 +278,24 @@ class MotorBridge:
     def _request(self, cmd: str, *fields: object, attempts: int = 1) -> protocol.Frame:
         for _ in range(attempts):
             seq = self._take_seq()
+            packet = protocol.encode(cmd, seq, *fields)
+            started = self._clock.now_ms()
             try:
-                self._transport.write(protocol.encode(cmd, seq, *fields))
+                try:
+                    self._transport.write(packet)
+                finally:
+                    elapsed = self._clock.now_ms() - started
+                    self.stats.last_write_ms = elapsed
+                    self.stats.max_write_ms = max(self.stats.max_write_ms, elapsed)
                 self.stats.tx_frames += 1
                 reply = self._await_reply(seq)
             except TransportError as exc:
                 self.last_error = str(exc)
                 raise TransportDown(str(exc)) from exc
+            finally:
+                elapsed = self._clock.now_ms() - started
+                self.stats.last_request_ms = elapsed
+                self.stats.max_request_ms = max(self.stats.max_request_ms, elapsed)
             if reply is not None:
                 return reply
             self.stats.timeouts += 1

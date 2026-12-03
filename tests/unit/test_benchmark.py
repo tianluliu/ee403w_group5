@@ -77,7 +77,8 @@ class SupervisorObservationTests(unittest.TestCase):
                     "_on_motion_prepared", "_on_completion_stop", "_revoke_prepared_motion",
                     "_physical_graph_ready", "_physical_blockers", "_evaluate", "_start_navigation",
                     "_prepare_validated_goal", "_wait_for_physical_ready", "_advance_readiness_wait",
-                    "_on_revocation_stop", "_fail_latched_goal"}
+                    "_on_revocation_stop", "_fail_latched_goal", "_on_physical_base_fault",
+                    "_cancel_faulted_goal", "_on_fault_stop", "_on_nav_goal_response", "_on_nav_result"}
         cls.body = [n for n in cls.body if isinstance(n, ast.Assign)
                     or isinstance(n, ast.FunctionDef) and n.name in selected]
         cls.bases = []
@@ -94,6 +95,7 @@ class SupervisorObservationTests(unittest.TestCase):
         node._benchmark = None
         node._stop_client = node._prepare_client = node._motion_request = None
         node._shutting_down = False
+        node._physical_nav_goal = None
         node._readiness_topic = ""
         node._physical_snapshot = None
         node._readiness_wait_started = None
@@ -358,6 +360,42 @@ class PhysicalExplorerServiceTests(unittest.TestCase):
         node._poll_motion_request()
         self.assertEqual(node._state, node.COMPLETE)
         self.assertTrue(node._complete_pub.publish.call_args.args[0].data)
+
+    def test_hard_base_fault_terminates_settling_and_blocks_late_callbacks(self):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        node = self.node()
+        node._state = node.SETTLING
+        node._stop_client = Mock()
+        node._prepare_client = Mock()
+        goal = node._physical_nav_goal = Mock()
+        node._stop_client.call_async.return_value = Future()
+        node._motion_request = (node._prepare_client, Future(), 10, Mock())
+        old_prepare = node._motion_request[1]
+        node._latched_goal = object()
+        node._on_physical_base_fault(SimpleNamespace(data="serial write: Write timeout"))
+        self.assertEqual(node._state, node.PHYSICAL_FAULT)
+        self.assertIsNone(node._latched_goal)
+        self.assertTrue(old_prepare.cancelled())
+        goal.cancel_goal_async.assert_called_once()
+        node._stop_client.call_async.assert_called_once()
+        node.get_logger().error.assert_called_with(
+            "PHYSICAL BASE FAULT - RESTART REQUIRED: serial write: Write timeout")
+
+        late = Future()
+        late_goal = Mock(accepted=True)
+        late.set_result(late_goal)
+        node._on_nav_goal_response(late)
+        late_goal.cancel_goal_async.assert_called_once()
+        node._on_nav_result(late)
+        node._evaluate()
+        self.validated_path(node)
+        node._start_navigation()
+        self.assertEqual(node._state, node.PHYSICAL_FAULT)
+        node._prepare_client.call_async.assert_not_called()
+        node._nav_client.send_goal_async.assert_not_called()
 
     def test_simulation_path_does_not_request_physical_services(self):
         from unittest.mock import Mock

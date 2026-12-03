@@ -40,7 +40,7 @@ class SerialTransportTests(unittest.TestCase):
     def test_port_settings_open_reset_quiet_period_and_bounded_read(self):
         self.factory.assert_called_once_with(
             port="/dev/serial/by-id/test", baudrate=115200, bytesize=8, parity="N",
-            stopbits=1, timeout=0, write_timeout=0.05, exclusive=True,
+            stopbits=1, timeout=0, write_timeout=0.15, exclusive=True,
         )
         self.assertEqual(self.clock.now_ms(), 2000)
         self.port.reset_input_buffer.assert_called_once_with()
@@ -62,6 +62,24 @@ class SerialTransportTests(unittest.TestCase):
         self.port.close.assert_called_once()
         with self.assertRaisesRegex(TransportError, "closed"):
             self.transport.read()
+
+    def test_write_timeout_is_fatal_and_timed(self):
+        def timeout(_packet):
+            self.clock.advance(150)
+            raise TimeoutError("Write timeout")
+
+        self.port.in_waiting = 0
+        self.port.read.return_value = b""
+        self.port.write.side_effect = timeout
+        bridge = MotorBridge(self.transport, REAL, self.clock)
+        with self.assertRaisesRegex(TransportDown, "serial write: Write timeout"):
+            bridge.connect()
+        self.port.write.assert_called_once()
+        self.assertEqual(bridge.stats.last_write_ms, 150)
+        self.assertEqual(bridge.stats.max_write_ms, 150)
+        self.assertEqual(bridge.stats.last_request_ms, 150)
+        self.assertEqual(bridge.stats.max_request_ms, 150)
+        self.assertIn("Write timeout", bridge.last_error)
 
     def test_open_reset_flush_failure_releases_port(self):
         self.port.reset_input_buffer.side_effect = OSError("unplugged")
