@@ -32,6 +32,15 @@ class PhysicalEscapeGeometryTests(unittest.TestCase):
                 result, _ = self.choose(self.narrow, points)
                 self.assertEqual(result.kind, clear_kind)
 
+    def test_selects_larger_clearance_when_both_turns_are_feasible(self):
+        points = [(0.30, 0.34)]
+        left = self.narrow.rotation_clearance(points, 0.35, 0.04)
+        right = self.narrow.rotation_clearance(points, -0.35, 0.04)
+        self.assertGreater(right, left)
+        self.assertGreater(left, 0)
+        self.assertEqual(self.choose(self.narrow, points, allowed=("left", "right"))[0].kind,
+                         "right")
+
     def test_sensor_staleness_and_empty_points_refuse_all_maneuvers(self):
         for points, fresh in (([(1.0, 1.0)], False), ([], True)):
             choice, reason = self.choose(self.narrow, points, fresh=fresh)
@@ -46,6 +55,28 @@ class PhysicalEscapeGeometryTests(unittest.TestCase):
 
 
 class ValidatedGeometryGateTests(unittest.TestCase):
+    def test_generated_monitor_polygons_cover_legacy_and_signed_braking_sweeps(self):
+        import json
+
+        from lidar_robot.validated_geometry import HARD_STOP_DIRECTIONS, ValidatedGeometry
+
+        profile = ValidatedGeometry(AxleEnvelope(-0.13, 0.38, -0.17, 0.20, 0.02),
+                                    0.08, 0.15, 0.16, 0.08)
+        legacy = [[0.21, 0.26], [0.21, -0.26], [-0.24, -0.26], [-0.24, 0.26]]
+        polygons = profile.hard_stop_polygons({
+            kind: {"points": json.dumps(legacy)} for kind in HARD_STOP_DIRECTIONS
+        })
+        for polygon in polygons.values():
+            xs, ys = zip(*json.loads(polygon))
+            for x, y in legacy:
+                self.assertLessEqual(min(xs), x)
+                self.assertGreaterEqual(max(xs), x)
+                self.assertLessEqual(min(ys), y)
+                self.assertGreaterEqual(max(ys), y)
+        self.assertAlmostEqual(min(x for x, _ in json.loads(polygons["backward"])), -0.30)
+        self.assertAlmostEqual(max(x for x, _ in json.loads(polygons["forward"])), 0.48)
+        self.assertNotEqual(polygons["rotate_left"], polygons["rotate_right"])
+
     def test_requires_evidence_and_explicit_approval(self):
         import json
         from pathlib import Path

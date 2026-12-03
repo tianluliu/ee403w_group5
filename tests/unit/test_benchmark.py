@@ -93,6 +93,8 @@ class SupervisorObservationTests(unittest.TestCase):
         namespace = {"meaningful_displacement": meaningful_displacement, "time": time, "math": math, "Bool": SimpleNamespace,
                      "Trigger": SimpleNamespace(Request=SimpleNamespace), "String": SimpleNamespace,
                      "GoalStatus": SimpleNamespace(STATUS_SUCCEEDED=4),
+                     "BackUp": SimpleNamespace(Result=SimpleNamespace(
+                         UNKNOWN=710, TIMEOUT=711, TF_ERROR=712, COLLISION_AHEAD=714)),
                      "NavigateToPose": SimpleNamespace(Goal=SimpleNamespace),
                      "result_fields": lambda _: {}}
         exec(compile(module, str(path), 'exec'), namespace)
@@ -495,6 +497,27 @@ class PhysicalExplorerServiceTests(unittest.TestCase):
         node._evaluate()
         node._nav_client.send_goal_async.assert_not_called()
         node._complete_pub.publish.assert_not_called()
+
+    def test_geometry_recovery_failure_traps_after_disarm_even_if_navigation_moved(self):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        node = self.node()
+        node._lease_pub = Mock()
+        node._lease_token = "active"
+        node._readiness_topic = "/physical/timing"
+        node._escape_start = (1.0, 2.0, 0.0)
+        node._escape_odom = ((1.3, 2.0, 0.0), 1_000_000_000)
+        reply = Future()
+        node._revoke_client.call_async.return_value = reply
+        action = Future()
+        action.set_result(SimpleNamespace(status=6, result=SimpleNamespace(error_code=714)))
+        node._on_nav_result(action)
+        self.assertEqual(node._state, node.REVOKING)
+        reply.set_result(SimpleNamespace(success=True, message="STOP/DISARM confirmed"))
+        node._poll_motion_request()
+        self.assertEqual(node._state, node.TRAPPED)
 
     def test_outer_navigation_result_revokes_before_settling_or_suppression(self):
         from concurrent.futures import Future

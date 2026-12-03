@@ -27,7 +27,7 @@ except ImportError:
     HAVE_ROS = False
 
 from lidar_robot import protocol
-from lidar_robot.clock import SystemClock
+from lidar_robot.clock import FakeClock, SystemClock
 from lidar_robot.mock_mcu import MockMotorController
 from lidar_robot.transport import LoopbackTransport
 
@@ -88,9 +88,11 @@ class PhysicalBaseWiringTests(unittest.TestCase):
             config.write_text(source.replace("motors_enabled = false", "motors_enabled = true"))
             rclpy.init(args=["--ros-args", "-p", f"config_path:={config}", "-p", "enable_motion:=true"])
             self.addCleanup(rclpy.try_shutdown)
-            mcu = MockMotorController(SystemClock(), caps=3)
+            clock = FakeClock()
+            mcu = MockMotorController(clock, caps=3)
             link = LoopbackTransport(mcu)
-            with patch("robot_base_bridge.physical_base_node.SerialTransport", return_value=link):
+            with (patch("robot_base_bridge.physical_base_node.SerialTransport", return_value=link),
+                  patch("robot_base_bridge.physical_base_node.SystemClock", return_value=clock)):
                 base = PhysicalBase()
         self.addCleanup(base.destroy_node)
         self.addCleanup(base.shutdown_link)
@@ -101,12 +103,14 @@ class PhysicalBaseWiringTests(unittest.TestCase):
             msg.header.frame_id = "base_link"
             msg.twist.linear.x = speed
             base._on_command(msg)
+            clock.advance(33)
             base._poll()
 
         def arm_count():
             return sum(protocol.decode(frame).cmd == "ARM" for frame in link.write_log)
 
         self.assertTrue(base._prepare(Trigger.Request(), Trigger.Response()).success)
+        clock.advance(33)
         base._poll()  # Idle after preparation, before the first message.
         self.assertTrue(base._session.ready)
         command(0.05)

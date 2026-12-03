@@ -83,11 +83,13 @@ class PhysicalRetreatTests(unittest.TestCase):
 
 class PhysicalRecoveryTreeTests(unittest.TestCase):
     def test_physical_recovery_allows_one_replan_after_motion_recovery(self):
-        rewrite = load_functions(BRINGUP, {"rewrite_backup_tree"}, {})["rewrite_backup_tree"]
+        rewrite = load_functions(BRINGUP, {"rewrite_backup_tree"},
+                                 {"ElementTree": ElementTree})["rewrite_backup_tree"]
         tree = ElementTree.fromstring(
             '<Tree><RecoveryNode name="NavigateRecovery" number_of_retries="6">'
             '<PipelineSequence name="NavigateWithReplanning">'
-            '<RateController hz="1.0"><ComputePathToPose/></RateController>'
+            '<RateController hz="1.0"><RecoveryNode name="ComputePathToPose">'
+            '<ComputePathToPose/><Sequence/></RecoveryNode></RateController>'
             '<RecoveryNode name="FollowPath" number_of_retries="1">'
             '<FollowPath error_code_id="{follow_path_error_code}"/><Sequence/>'
             '</RecoveryNode></PipelineSequence>'
@@ -95,6 +97,7 @@ class PhysicalRecoveryTreeTests(unittest.TestCase):
             '<Spin spin_dist="1.57"/><Wait wait_duration="5"/>'
             '<BackUp backup_dist="0.30" backup_speed="0.15" error_code_id="{backup}"/>'
             '</RoundRobin></RecoveryNode></Tree>')
+        gated = ElementTree.fromstring(ElementTree.tostring(tree))
         rewrite(tree)
         self.assertEqual(tree[0].get("number_of_retries"), "1")
         pipeline, recovery = tree[0]
@@ -107,6 +110,12 @@ class PhysicalRecoveryTreeTests(unittest.TestCase):
             "server_name": "physical_backup", "error_code_id": "{backup}",
         })
         self.assertEqual(recovery[1].attrib, {"spin_dist": "0.35", "time_allowance": "3.0"})
+        rewrite(gated, geometry_aware=True)
+        self.assertEqual(gated.find(".//RateController").attrib, {"hz": "2.0"})
+        self.assertEqual(gated.find(".//RateController")[0].tag, "ComputePathToPose")
+        attempt = gated.find(".//RoundRobin/Sequence")
+        self.assertEqual([child.tag for child in attempt], ["Script", "BackUp"])
+        self.assertEqual(attempt[1].get("error_code_id"), "{backup_code_id}")
         with self.assertRaises(RuntimeError):
             rewrite(ElementTree.fromstring("<RoundRobin/>"))
 
@@ -137,3 +146,16 @@ class PhysicalTurnTests(unittest.TestCase):
         turn = PhysicalTurn(0.35, (0.0, 0.0, 0.0), 0.0, 15.0)
         self.assertEqual(turn.step(1.0, (0, 0, 0.35), authorized=True), 0.0)
         self.assertEqual(turn.status, RetreatStatus.TURN_SUCCEEDED)
+
+    def test_slow_zone_turn_can_finish_but_stationary_turn_aborts(self):
+        from lidar_robot.physical_retreat import PhysicalTurn
+
+        turn = PhysicalTurn(0.35, (0.0, 0.0, 0.0), 0.0, 15.0)
+        for elapsed in range(1, 5):
+            self.assertEqual(turn.step(elapsed, (0, 0, 0.08 * elapsed), authorized=True), 0.4)
+        self.assertEqual(turn.step(4.5, (0, 0, 0.36), authorized=True), 0.0)
+        self.assertEqual(turn.status, RetreatStatus.TURN_SUCCEEDED)
+
+        stalled = PhysicalTurn(0.35, (0.0, 0.0, 0.0), 0.0, 15.0)
+        self.assertEqual(stalled.step(3.0, (0, 0, 0), authorized=True), 0.0)
+        self.assertEqual(stalled.status, RetreatStatus.TURN_NO_PROGRESS)

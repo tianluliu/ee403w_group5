@@ -111,12 +111,30 @@ def navigation_actions(context):
     # RewrittenYaml applies each leaf to both physical costmaps. Footprint needs
     # to remain a ROS string containing the polygon serialization.
     from nav2_common.launch import RewrittenYaml
+    source_file = root_path() / "config/nav2_physical.yaml"
+    rewrites = {
+        "footprint": json.dumps(profile.footprint if profile else cfg.body.footprint),
+        "footprint_padding": str(profile.envelope.margin if profile else cfg.body.footprint_padding_m),
+    }
+    stop_polygons = {}
+    if profile:
+        import yaml
+        half_track = cfg.drivetrain.track_width_m / 2
+        if not profile.envelope.right < -half_track < half_track < profile.envelope.left:
+            raise ValueError("Measured envelope must extend outside both driven wheel centres")
+        config = yaml.safe_load(source_file.read_text())
+        stop = config["collision_monitor"]["ros__parameters"]["VelocityPolygonHardStop"]
+        stop_polygons = profile.hard_stop_polygons(stop)
+        for direction, points in stop_polygons.items():
+            rewrites[f"collision_monitor.ros__parameters.VelocityPolygonHardStop.{direction}.points"] = points
+        rewrites.update({
+            "global_costmap.global_costmap.ros__parameters.update_frequency": "2.0",
+            "planner_server.ros__parameters.GridBased.allow_unknown": "false",
+            "planner_server.ros__parameters.GridBased.tolerance": "0.08",
+        })
     parameters = RewrittenYaml(
-        source_file=str(root_path() / "config/nav2_physical.yaml"),
-        param_rewrites={
-            "footprint": json.dumps(profile.footprint if profile else cfg.body.footprint),
-            "footprint_padding": str(profile.envelope.margin if profile else cfg.body.footprint_padding_m),
-        },
+        source_file=str(source_file),
+        param_rewrites=rewrites,
         convert_types=True,
     )
     autostart = LaunchConfiguration("navigation_autostart").perform(context) == "true"
@@ -124,9 +142,10 @@ def navigation_actions(context):
                        config_path=path, enable_motion=LaunchConfiguration("enable_motion"))]
     tree_path = None
     if backup:
-        tree_path, backup_actions = physical_backup_actions(profile_path, profile=profile)
+        tree_path, backup_actions = physical_backup_actions(profile_path, stop_polygons=stop_polygons)
         actions.extend(backup_actions)
-    return actions + nav2_actions(parameters, autostart=autostart, tree_path=tree_path)
+    return actions + nav2_actions(parameters, autostart=autostart, tree_path=tree_path,
+                                  geometry_aware=bool(profile))
 
 
 def rewrite_backup_tree(tree, *, geometry_aware=False):
@@ -149,9 +168,27 @@ def rewrite_backup_tree(tree, *, geometry_aware=False):
     recovery[:] = [backup] if geometry_aware else [backup, spin]
     # Escalate the first recoverable FollowPath failure directly to system recovery.
     pipeline[list(pipeline).index(follow)] = follow.find("FollowPath")
+    if geometry_aware:
+        # Jazzy reports the lowest nonzero blackboard code. Clear the
+        # triggering codes only after the recovery condition has passed so
+        # the BackUp result reaches the outer action if recovery fails.
+        attempt = ElementTree.Element("Sequence", name="GeometryRecovery")
+        attempt.append(ElementTree.Element(
+            "Script", code="compute_path_error_code := 0; follow_path_error_code := 0"))
+        backup.set("error_code_id", "{backup_code_id}")
+        attempt.append(backup)
+        recovery[:] = [attempt]
+        # Preserve the live obstacle layer. A failed plan can trigger the
+        # bounded recovery without first clearing its obstacle evidence.
+        rate = pipeline.find("RateController")
+        plan = None if rate is None else rate.find("RecoveryNode/ComputePathToPose")
+        if plan is None:
+            raise RuntimeError("Unexpected planner layout in the installed Jazzy NavigateToPose tree")
+        rate[:] = [plan]
+        rate.set("hz", "2.0")
 
 
-def physical_backup_actions(profile_path="", *, profile=None):
+def physical_backup_actions(profile_path="", *, stop_polygons=None):
     from ament_index_python.packages import get_package_share_directory
     source = (Path(get_package_share_directory("nav2_bt_navigator")) / "behavior_trees"
               / "navigate_to_pose_w_replanning_and_recovery.xml")
@@ -166,17 +203,9 @@ def physical_backup_actions(profile_path="", *, profile=None):
 
     parameters = {"use_sim_time": False}
     if profile_path:
-        import yaml
-        config = yaml.safe_load((root_path() / "config/nav2_physical.yaml").read_text())
-        stop = config["collision_monitor"]["ros__parameters"]["VelocityPolygonHardStop"]
-        rear, front, right, left = profile.envelope.straight_bounds(0.0, profile.forward_stop_m)
-        forward = json.loads(stop["forward"]["points"])
-        xs, ys = zip(*forward)
-        if rear < min(xs) or front > max(xs) or right < min(ys) or left > max(ys):
-            raise ValueError("Measured forward stopping envelope exceeds the existing HardStop")
         parameters["geometry_profile"] = str(Path(profile_path).resolve())
-        for direction in ("backward", "rotate_left", "rotate_right", "forward", "fallback"):
-            parameters[f"hard_stop_{direction}"] = stop[direction]["points"]
+        for direction, points in stop_polygons.items():
+            parameters[f"hard_stop_{direction}"] = points
     backup = Node(package="robot_base_bridge", executable="physical_backup_node",
                   output="screen", parameters=[parameters])
     return str(output), [
@@ -188,7 +217,7 @@ def physical_backup_actions(profile_path="", *, profile=None):
     ]
 
 
-def nav2_actions(parameters, *, autostart=True, tree_path=None):
+def nav2_actions(parameters, *, autostart=True, tree_path=None, geometry_aware=False):
     # Only launch the navigation servers that have a defined route through
     # velocity smoothing and collision monitoring. There are no docking clients.
     servers = (
@@ -200,10 +229,13 @@ def nav2_actions(parameters, *, autostart=True, tree_path=None):
         ("nav2_velocity_smoother", "velocity_smoother", [("cmd_vel", "cmd_vel_nav")]),
         ("nav2_collision_monitor", "collision_monitor", []),
     )
+    navigator = {"default_nav_to_pose_bt_xml": tree_path}
+    if geometry_aware:
+        navigator["error_code_names"] = ["compute_path_error_code", "follow_path_error_code", "backup_code_id"]
     return [
         *[Node(package=package, executable=name, name=name, output="screen",
                parameters=[parameters, {"use_sim_time": False}]
-               + ([{"default_nav_to_pose_bt_xml": tree_path}]
+               + ([navigator]
                   if name == "bt_navigator" and tree_path is not None else []),
                remappings=remappings)
           for package, name, remappings in servers],

@@ -22,6 +22,7 @@ class RetreatStatus(Enum):
     AUTHORIZATION_LOST = "physical fault or autonomous lease unavailable"
     CLEARANCE_LOST = "stale scan/TF or insufficient swept clearance"
     TURN_TIMEOUT = "insufficient measured turn progress before deadline"
+    TURN_NO_PROGRESS = "no measured turn progress"
     TURN_SUCCEEDED = "turn angle reached"
     EXCURSION = "odometry excursion exceeded retreat bound"
 
@@ -82,9 +83,11 @@ class PhysicalTurn:
         self.angle = angle
         self.start = start
         self.started = now
-        self.time_s = min(time_s, 3.0)
+        self.time_s = min(time_s, 7.0)
         self.distance_m = 0.0  # BackUp feedback remains translation-only.
         self.progress_rad = 0.0
+        self._progress_at = now
+        self._progress_angle = 0.0
         self.status = RetreatStatus.RUNNING
 
     def step(self, now, pose, *, authorized, canceled=False):
@@ -105,4 +108,8 @@ class PhysicalTurn:
             self.progress_rad = max(0.0, math.copysign(1.0, self.angle) * delta)
             if self.progress_rad >= abs(self.angle):
                 self.status = RetreatStatus.TURN_SUCCEEDED
+            elif self.progress_rad - self._progress_angle >= 0.05:
+                self._progress_at, self._progress_angle = now, self.progress_rad
+            elif now - self._progress_at >= PROGRESS_TIME_S:
+                self.status = RetreatStatus.TURN_NO_PROGRESS
         return math.copysign(0.4, self.angle) if self.status == RetreatStatus.RUNNING else 0.0

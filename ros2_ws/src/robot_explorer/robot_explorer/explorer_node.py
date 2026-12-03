@@ -33,7 +33,7 @@ from rclpy.time import Time
 
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Point, PoseStamped
-from nav2_msgs.action import ComputePathToPose, NavigateToPose
+from nav2_msgs.action import BackUp, ComputePathToPose, NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rcl_interfaces.msg import Log
 from .tf_diagnostics import pose_fields, result_fields, stamp_ns, tf_snapshot
@@ -1251,7 +1251,12 @@ class ExplorerNode(Node):
             )
             return
 
+        error_code = getattr(wrapped.result, "error_code", "unknown")
         if self._readiness_topic:
+            if error_code in (BackUp.Result.COLLISION_AHEAD, BackUp.Result.TIMEOUT,
+                              BackUp.Result.TF_ERROR, BackUp.Result.UNKNOWN):
+                self._enter_trapped(f"bounded physical recovery failed with code {error_code}")
+                return
             end = self._escape_pose()
             if self._escape_start is None or end is None:
                 self._enter_trapped("physical navigation failed with stale odometry")
@@ -1259,12 +1264,6 @@ class ExplorerNode(Node):
             if not meaningful_displacement(self._escape_start, end):
                 self._enter_trapped("physical navigation and bounded recovery failed without measured motion")
                 return
-
-        error_code = getattr(
-            wrapped.result,
-            "error_code",
-            "unknown",
-        )
 
         self._fail_latched_goal(
             f"navigation failed with "

@@ -40,16 +40,42 @@ class AxleEnvelope:
         return not any(rear <= x <= front and right <= y <= left for x, y in points)
 
     def rotation_clear(self, points, angle, stopping_angle):
+        return self.rotation_clearance(points, angle, stopping_angle) > 0
+
+    def rotation_clearance(self, points, angle, stopping_angle):
+        """Conservative lower bound on obstacle clearance along the signed sweep."""
         end = math.copysign(abs(angle) + stopping_angle, angle)
         steps = max(1, math.ceil(abs(end) / 0.02))
-        # Inflate each sampled pose to cover the continuous motion between samples.
         pad = self.clearance_radius * abs(end) / (2 * steps)
+        # Points beyond this radius cannot improve a clearance score capped
+        # at 10 cm. Cap the score so distant walls do not influence the turn.
+        radius = self.clearance_radius + math.sqrt(2) * (0.1 + pad)
+        nearby = [(x, y) for x, y in points if x*x + y*y <= radius*radius]
+        clearance = 0.1
         for i in range(steps + 1):
             theta = end * i / steps
             c, s = math.cos(theta), math.sin(theta)
-            if any(self.contains(c*x + s*y, -s*x + c*y, extra=pad) for x, y in points):
-                return False
-        return True
+            for x, y in nearby:
+                px, py = c*x + s*y, -s*x + c*y
+                gap = max(self.rear - px, px - self.front, self.right - py, py - self.left)
+                clearance = min(clearance, gap - self.margin - pad)
+                if clearance <= 0:
+                    return clearance
+        return clearance
+
+    def rotation_bounds(self, stopping_angle):
+        """AABB of the signed braking sweep, including sampling uncertainty."""
+        steps = max(1, math.ceil(abs(stopping_angle) / 0.02))
+        pad = self.clearance_radius * abs(stopping_angle) / (2 * steps)
+        rear, front, right, left = self.straight_bounds(0.0, 0.0)
+        vertices = []
+        for i in range(steps + 1):
+            angle = stopping_angle * i / steps
+            c, s = math.cos(angle), math.sin(angle)
+            vertices.extend((c*x - s*y, s*x + c*y)
+                            for x in (rear, front) for y in (right, left))
+        xs, ys = zip(*vertices)
+        return min(xs) - pad, max(xs) + pad, min(ys) - pad, max(ys) + pad
 
 
 @dataclass(frozen=True)
@@ -70,10 +96,15 @@ def choose_escape(envelope, points, *, fresh, stopping_distance, stopping_angle,
         for distance in sorted({min(max_reverse, d) for d in (0.15, 0.10, 0.05)}, reverse=True):
             if distance > 0 and envelope.reverse_clear(points, distance, stopping_distance):
                 return EscapeChoice("reverse", distance), ""
+    turns = []
     for kind, angle in (("left", 0.35), ("right", -0.35)):
         stop = right_stopping_angle if kind == "right" and right_stopping_angle is not None else stopping_angle
-        if kind in allowed and kind not in rejected and envelope.rotation_clear(points, angle, stop):
-            return EscapeChoice(kind, angle), ""
+        if kind in allowed and kind not in rejected:
+            clearance = envelope.rotation_clearance(points, angle, stop)
+            if clearance > 0:
+                turns.append((clearance, EscapeChoice(kind, angle)))
+    if turns:
+        return max(turns, key=lambda turn: turn[0])[1], ""
     reason = "insufficient rear clearance and both rotation sweeps obstructed"
     if rejected:
         reason += "; previously failed maneuvers excluded"

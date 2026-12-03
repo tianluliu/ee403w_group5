@@ -31,8 +31,8 @@ class PhysicalBackup(Node):
     ODOM_MAX_AGE_S = 0.5
     BASE_STATUS_MAX_AGE_S = 1.5
 
-    def __init__(self):
-        super().__init__("physical_backup")
+    def __init__(self, **node_options):
+        super().__init__("physical_backup", **node_options)
         self._steady = Clock(clock_type=ClockType.STEADY_TIME)
         self._lease = None
         self._base_status_at = None
@@ -130,6 +130,9 @@ class PhysicalBackup(Node):
         c, s = 1 - 2 * q.z * q.z, 2 * q.w * q.z
         points = []
         for i, r in enumerate(scan.ranges):
+            if r == -math.inf:
+                # A return below the measurable range cannot be cleared.
+                return ()
             if scan.range_min <= r <= scan.range_max:
                 angle = scan.angle_min + i * scan.angle_increment
                 x, y = r * math.cos(angle), r * math.sin(angle)
@@ -226,7 +229,7 @@ class PhysicalBackup(Node):
                 self._publish_velocity(0.0)
                 self.get_logger().warning(f"Geometry recovery rejected: {reason}")
                 status = RetreatStatus.CANCELED if handle.is_cancel_requested else RetreatStatus.CLEARANCE_LOST
-                return self._result(handle, status, 0.0)
+                return self._result(handle, status, 0.0, detail=reason)
             self._selected = choice.kind
             self.get_logger().info(f"Geometry recovery selected {choice.kind} extent {choice.extent:.3f}")
             if choice.kind == "reverse":
@@ -273,7 +276,7 @@ class PhysicalBackup(Node):
         else:
             finished.set_result(self._result(handle, retreat.status, now - retreat.started))
 
-    def _result(self, handle, status, elapsed_s):
+    def _result(self, handle, status, elapsed_s, *, detail=""):
         result = BackUp.Result(total_elapsed_time=Duration(seconds=elapsed_s).to_msg())
         if status in (RetreatStatus.SUCCEEDED, RetreatStatus.TURN_SUCCEEDED):
             handle.succeed()
@@ -282,10 +285,11 @@ class PhysicalBackup(Node):
         else:
             result.error_code = {
                 RetreatStatus.TIMEOUT: BackUp.Result.TIMEOUT,
+                RetreatStatus.TURN_TIMEOUT: BackUp.Result.TIMEOUT,
                 RetreatStatus.ODOM_UNAVAILABLE: BackUp.Result.TF_ERROR,
                 RetreatStatus.CLEARANCE_LOST: BackUp.Result.COLLISION_AHEAD,
             }.get(status, BackUp.Result.UNKNOWN)
-            result.error_msg = status.value
+            result.error_msg = detail or status.value
             handle.abort()
         self.get_logger().info(f"Physical BackUp ended: {status.value}")
         return result
