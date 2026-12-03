@@ -262,7 +262,10 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
                 else:
                     increment = math.tau / 720
                     ranges = [math.inf] * 720
-                    for x, y in scene:
+                    c, s = math.cos(pose[2]), math.sin(pose[2])
+                    for world_x, world_y in scene:
+                        dx, dy = world_x - pose[0], world_y - pose[1]
+                        x, y = c*dx + s*dy, -s*dx + c*dy
                         i = round((math.atan2(y, x) + math.pi) / increment) % len(ranges)
                         ranges[i] = math.hypot(x, y)
                     header = publish_obstacle(ranges, -math.pi, frame="laser",
@@ -363,8 +366,24 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         self.addCleanup(backup.close)
         executor.add_node(backup)
 
-        scene = [(0.60, 0.0)]
+        # This return is inside the generated forward stop (0.54 m) and
+        # outside the generated reverse stop (0.52 m) for this fixture.
+        scene = [(0.53, 0.0)]
         pump(0.0, lambda: bool(backup._clearance_points(time.monotonic())))
+        forward_pub = node.create_publisher(TwistStamped, "cmd_vel_nav", 1)
+
+        def front_stopped():
+            command = TwistStamped()
+            command.header.stamp = node.get_clock().now().to_msg()
+            command.header.frame_id = "base_link"
+            command.twist.linear.x = 0.05
+            forward_pub.publish(command)
+            return (smoothed and smoothed[-1].twist.linear.x > 0.0 and commands
+                    and commands[-1].twist.linear.x == 0.0 and states
+                    and states[-1].polygon_name == stop)
+
+        pump(0.0, front_stopped, min_cycles=3)
+        node.destroy_publisher(forward_pub)
         clear = start_backup(0.0)
         result = clear.get_result_async()
         pump(0.0, lambda: commands and commands[-1].twist.linear.x < 0)
@@ -373,11 +392,16 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         self.assertEqual(result.result().status, GoalStatus.STATUS_SUCCEEDED)
         pose[0] = 0.0
 
-        scene = [(-0.53, 0.0)]
+        # The body could retreat 0.15 m, but the final portion would put
+        # this stationary wall inside the monitor polygon. Select 0.10 m.
+        scene = [(-0.575, 0.0)]
         shorter = start_backup(math.pi)
         pump(math.pi, lambda: commands and commands[-1].twist.linear.x < 0)
         self.assertAlmostEqual(backup._action[1].limits.distance_m, 0.10)
         result = shorter.get_result_async()
+        for progress in (0.025, 0.050, 0.075):
+            pose[0] = -progress
+            pump(math.pi, lambda: commands and commands[-1].twist.linear.x < 0, min_cycles=3)
         pose[0] = -0.101
         pump(math.pi, lambda: result.done() and commands[-1].twist.linear.x == 0.0)
         self.assertEqual(result.result().status, GoalStatus.STATUS_SUCCEEDED)
@@ -412,12 +436,17 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         target.header.frame_id = "map"
         target.pose.position.x = 2.0
         target.pose.orientation.w = 1.0
+        planner_starts = []
 
         def plan(handle):
+            planner_starts.append(time.monotonic())
             handle.succeed()
             return ComputePathToPose.Result(path=PathMessage(header=target.header, poses=[target]))
 
         def follow(handle):
+            if pose[0] < -0.14:
+                handle.succeed()
+                return FollowPath.Result()
             handle.abort()
             return FollowPath.Result(error_code=FollowPath.Result.FAILED_TO_MAKE_PROGRESS)
 
@@ -449,8 +478,25 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         self.assertTrue(all(cmd.twist.linear.x == 0.0 and cmd.twist.angular.z == 0.0
                             for cmd in upstream))
 
+        # A new goal in a recoverable scene reaches the same routing chain,
+        # then the behavior tree requests a new plan after measured travel.
+        scene = [(0.53, 0.0)]
+        pump(0.0, lambda: bool(backup._clearance_points(time.monotonic())), min_cycles=3)
+        plans_before = len(planner_starts)
+        sent = navigate.send_goal_async(NavigateToPose.Goal(pose=target))
+        commands.clear()
+        pump(0.0, sent.done)
+        self.assertTrue(sent.result().accepted)
+        result = sent.result().get_result_async()
+        pump(0.0, lambda: commands and commands[-1].twist.linear.x < 0)
+        pose[0] = -0.151
+        pump(0.0, result.done)
+        self.assertEqual(result.result().status, GoalStatus.STATUS_SUCCEEDED)
+        self.assertGreaterEqual(len(planner_starts) - plans_before, 2)
+        pose[0] = 0.0
+
         for sign in (-1, 1):
-            scene = [(-0.46, 0.0), (0.30, -sign * 0.46)]
+            scene = [(-0.50, 0.0), (0.30, -sign * 0.46)]
             turn = start_backup(math.pi)
             pump(math.pi, lambda: commands and sign * commands[-1].twist.angular.z > 0)
             result = turn.get_result_async()

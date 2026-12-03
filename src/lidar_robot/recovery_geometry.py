@@ -86,7 +86,7 @@ class EscapeChoice:
 
 def choose_escape(envelope, points, *, fresh, stopping_distance, stopping_angle,
                   rejected=(), allowed=("reverse", "left", "right"), max_reverse=0.15,
-                  right_stopping_angle=None):
+                  right_stopping_angle=None, monitor_clear=None):
     """Choose a bounded maneuver from already transformed, coverage-checked points."""
     if (not fresh or not points or not all(math.isfinite(x) and math.isfinite(y) for x, y in points)
             or not math.isfinite(stopping_distance) or stopping_distance < 0
@@ -94,14 +94,15 @@ def choose_escape(envelope, points, *, fresh, stopping_distance, stopping_angle,
         return None, "stale or invalid clearance telemetry"
     if "reverse" in allowed and "reverse" not in rejected:
         for distance in sorted({min(max_reverse, d) for d in (0.15, 0.10, 0.05)}, reverse=True):
-            if distance > 0 and envelope.reverse_clear(points, distance, stopping_distance):
+            if (distance > 0 and envelope.reverse_clear(points, distance, stopping_distance)
+                    and (monitor_clear is None or monitor_clear("reverse", distance))):
                 return EscapeChoice("reverse", distance), ""
     turns = []
     for kind, angle in (("left", 0.35), ("right", -0.35)):
         stop = right_stopping_angle if kind == "right" and right_stopping_angle is not None else stopping_angle
         if kind in allowed and kind not in rejected:
             clearance = envelope.rotation_clearance(points, angle, stop)
-            if clearance > 0:
+            if clearance > 0 and (monitor_clear is None or monitor_clear(kind, angle)):
                 turns.append((clearance, EscapeChoice(kind, angle)))
     if turns:
         return max(turns, key=lambda turn: turn[0])[1], ""

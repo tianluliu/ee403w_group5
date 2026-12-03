@@ -23,7 +23,7 @@ from std_msgs.msg import String
 
 from lidar_robot.autonomous_lease import AutonomousLease
 from lidar_robot.physical_retreat import PhysicalRetreat, PhysicalTurn, RetreatLimits, RetreatStatus
-from lidar_robot.recovery_geometry import choose_escape
+from lidar_robot.recovery_geometry import AxleEnvelope, choose_escape
 from lidar_robot.validated_geometry import ValidatedGeometry
 
 
@@ -49,7 +49,7 @@ class PhysicalBackup(Node):
             for direction in ("backward", "rotate_left", "rotate_right", "forward", "fallback"):
                 points = json.loads(self.declare_parameter(f"hard_stop_{direction}", "").value)
                 xs, ys = zip(*points)
-                self._hard_stop[direction] = (min(xs), max(xs), min(ys), max(ys))
+                self._hard_stop[direction] = AxleEnvelope(min(xs), max(xs), min(ys), max(ys), 0.0)
             self._tf = Buffer()
             self._tf_listener = TransformListener(self._tf, self)
             self.create_subscription(LaserScan, "/scan", self._on_scan, qos_profile_sensor_data)
@@ -139,12 +139,17 @@ class PhysicalBackup(Node):
                 points.append((tx + c*x - s*y, ty + s*x + c*y))
         return points
 
-    def _monitor_clear(self, points, kind):
+    def _monitor_clear(self, points, kind, extent=0.0):
         direction = {"reverse": "backward", "left": "rotate_left", "right": "rotate_right"}[kind]
         # Smoother may still be decelerating a previous command. Collision
         # Monitor independently gates every intermediate velocity.
-        rear, front, right, left = self._hard_stop[direction]
-        return bool(points) and not any(rear <= x <= front and right <= y <= left for x, y in points)
+        stop = self._hard_stop[direction]
+        if not points:
+            return False
+        # A clear polygon now can still move over a fixed obstacle before the
+        # maneuver finishes. Sweep the monitor's polygon to the candidate end.
+        return (stop.reverse_clear(points, extent, 0.0) if kind == "reverse"
+                else stop.rotation_clear(points, extent, 0.0))
 
     def _choose(self, now, limits):
         points = self._clearance_points(now)
@@ -156,20 +161,21 @@ class PhysicalBackup(Node):
                              stopping_distance=profile.reverse_stop_m,
                              stopping_angle=profile.left_stop_rad,
                              right_stopping_angle=profile.right_stop_rad,
-                             allowed=allowed, max_reverse=limits.distance_m)
+                             allowed=allowed, max_reverse=limits.distance_m,
+                             monitor_clear=lambda kind, extent: self._monitor_clear(points, kind, extent))
 
     def _maneuver_clear(self, now, retreat):
         points = self._clearance_points(now)
         kind = self._selected
-        if not self._monitor_clear(points, kind):
-            return False
         profile = self._geometry
         if kind == "reverse":
             remaining = max(0.0, retreat.limits.distance_m - retreat.distance_m)
-            return profile.envelope.reverse_clear(points, remaining, profile.reverse_stop_m)
+            return (self._monitor_clear(points, kind, remaining)
+                    and profile.envelope.reverse_clear(points, remaining, profile.reverse_stop_m))
         remaining = math.copysign(max(0.0, abs(retreat.angle) - retreat.progress_rad), retreat.angle)
         stopping = profile.left_stop_rad if kind == "left" else profile.right_stop_rad
-        return profile.envelope.rotation_clear(points, remaining, stopping)
+        return (self._monitor_clear(points, kind, remaining)
+                and profile.envelope.rotation_clear(points, remaining, stopping))
 
     def _on_keepalive(self, msg):
         self._lease = (msg.data, time.monotonic()) if msg.data else None

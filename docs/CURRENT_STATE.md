@@ -476,8 +476,10 @@ An explicitly approved local profile supplies the axle-relative rectangle
 to both costmaps, frontier clearance, and the physical recovery action.
 The action and Collision Monitor use the same generated HardStop polygons,
 which add the measured braking envelopes to the existing protection.
-Recovery checks fresh scan and odom TF, can choose a shorter reverse, and
-ranks feasible signed turns by swept clearance. A stationary turn aborts
+Recovery checks fresh scan and odom TF, projects the HardStop polygon
+through each candidate maneuver, and tests the body through braking.
+It can choose a shorter reverse and ranks feasible signed turns by
+swept clearance. A stationary turn aborts
 after three seconds. A progressing slowed turn has up to seven seconds
 to reach the same 0.35 rad bound.
 
