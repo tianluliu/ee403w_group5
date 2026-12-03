@@ -216,7 +216,11 @@ uses `/physical_base/prepare_autonomous_motion` after each validated path and
 before `NavigateToPose`. The autonomous service cannot clear the hold from an
 operator STOP or an observed watchdog disarm. The explorer publishes completion
 only after `/physical_base/stop` confirms DISARM. The powered launch shuts down
-the physical base if the explorer process exits.
+the physical base if the explorer or the separate readiness monitor exits.
+A validated goal can wait for a fresh healthy readiness report. If health
+drops after preparation, `/physical_base/revoke_autonomous_motion` clears the
+unused authorization and acknowledges DISARM without clearing an operator
+or watchdog hold.
 An idle zero preserves existing preparation and leaves the Uno disarmed.
 A fresh zero during an active session sends zero duty immediately on the
 next control poll and refreshes it at the command cadence. The Uno remains

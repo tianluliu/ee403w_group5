@@ -758,6 +758,30 @@ and DISARMED in the base diagnostics. If a shutdown interrupts ROS service
 delivery, the physical launch also shuts down the base, which sends
 best-effort STOP/DISARM on close. The Uno remains the independent backstop.
 
+#### Runtime readiness and frontier timing
+
+The powered launch starts a separate `physical_readiness` process so
+frontier computation cannot delay its sensor and TF callbacks. During a
+short readiness gap after path validation, expect
+`Keeping validated frontier while waiting for physical readiness`.
+A fresh healthy snapshot lets the explorer prepare the same goal. If
+health remains unavailable for three seconds, the explorer logs the
+specific blockers and returns to search after settling. It does not
+suppress that frontier. Readiness lost after preparation causes
+STOP/DISARM before another preparation. The operator STOP hold stays in
+effect until an operator deliberately clears it.
+
+Record both timing streams during the same trial. The evaluation topic
+reports the full callback plus occupancy-grid conversion,
+`find_frontier_clusters`, `rank_frontiers`, and marker generation/publication
+when those stages run. Compare their ROS timestamps with the independent
+readiness snapshots before attributing a future stall to sensor loss.
+
+```bash
+ros2 topic echo /physical/frontier_timing --field data
+ros2 topic echo /physical/timing --field data
+```
+
 #### Physical startup timing and load
 
 Run the following in separate sourced terminals. Start these immediately

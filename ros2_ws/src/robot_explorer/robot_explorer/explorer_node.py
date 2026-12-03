@@ -15,6 +15,7 @@ Autonomous motion is disabled by default and must be enabled explicitly.
 from __future__ import annotations
 
 import copy
+import json
 import math
 import time
 
@@ -36,7 +37,7 @@ from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rcl_interfaces.msg import Log
 from .tf_diagnostics import pose_fields, result_fields, stamp_ns, tf_snapshot
 from lidar_robot.benchmark import BenchmarkLog
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
@@ -65,6 +66,7 @@ class ExplorerNode(Node):
     VALIDATING = "VALIDATING"
     NAVIGATING = "NAVIGATING"
     SETTLING = "SETTLING"
+    WAITING_FOR_PHYSICAL_READY = "WAITING_FOR_PHYSICAL_READY"
     STOPPING = "STOPPING"
     COMPLETE = "COMPLETE"
 
@@ -211,17 +213,21 @@ class ExplorerNode(Node):
             self,
         )
 
-        manager = self.declare_parameter("physical_nav_manager", "").value
-        self._physical_readiness = None
-        if manager:
-            if self._prepare_client is None:
-                raise ValueError("physical_nav_manager requires autonomous motion services")
-            from .physical_readiness import PhysicalReadiness
-            self._physical_readiness = PhysicalReadiness(
-                self, self._tf_buffer, manager,
-                lambda: self._map is not None and self._map.header.frame_id == "map"
-                and self._map.info.width > 0 and self._map.info.height > 0,
-            )
+        self._readiness_topic = self.declare_parameter("readiness_topic", "").value
+        revoke_service = self.declare_parameter("revoke_motion_service", "").value
+        if bool(self._readiness_topic) != bool(revoke_service) or (
+                self._readiness_topic and self._prepare_client is None):
+            raise ValueError("runtime readiness requires prepare, stop and revoke services")
+        self._physical_snapshot = None
+        self._readiness_wait_started = None
+        self._evaluation_pub = None
+        self._evaluation_stages = {}
+        self._revoke_client = None
+        if self._readiness_topic:
+            self._revoke_client = self.create_client(Trigger, revoke_service)
+            self._readiness_sub = self.create_subscription(
+                String, self._readiness_topic, self._on_physical_readiness, 1)
+            self._evaluation_pub = self.create_publisher(String, "/physical/frontier_timing", 10)
 
         self._path_client = ActionClient(
             self,
@@ -277,11 +283,12 @@ class ExplorerNode(Node):
 
         self._timer = self.create_timer(
             decision_period_s,
+            self._evaluate_profiled if self._evaluation_pub is not None else
             self._evaluate_timed if self._tf_diagnostics else self._evaluate,
         )
 
         mode = "AUTONOMOUS" if self._autonomous else "DRY-RUN"
-        if self._physical_readiness is not None:
+        if self._readiness_topic:
             mode = "PHYSICAL STARTUP"
 
         self.get_logger().info(
@@ -491,8 +498,43 @@ class ExplorerNode(Node):
         self._candidate_pose = None
         self._candidate_count = 0
 
+    def _on_physical_readiness(self, msg):
+        snapshot = json.loads(msg.data)
+        self._physical_snapshot = snapshot
+
+    def _physical_blockers(self):
+        if not self._readiness_topic:
+            return []
+        snapshot = self._physical_snapshot
+        if snapshot is None:
+            return ["waiting for physical readiness monitor"]
+        age_ns = self.get_clock().now().nanoseconds - snapshot["ros_now_ns"]
+        if not 0 <= age_ns < 2_000_000_000:
+            return ["physical readiness heartbeat expired"]
+        return [] if snapshot["ready"] else snapshot["waiting"] or ["physical graph unready"]
+
     def _physical_graph_ready(self) -> bool:
-        return self._physical_readiness is None or self._physical_readiness.ready
+        return not self._physical_blockers()
+
+    def _evaluate_profiled(self):
+        started = time.perf_counter()
+        self._evaluation_stages = {}
+        if self._tf_diagnostics:
+            self._evaluate_timed()
+        else:
+            self._evaluate()
+        self._evaluation_pub.publish(String(data=json.dumps({
+            "ros_now_ns": self.get_clock().now().nanoseconds, "state": self._state,
+            "evaluate_s": time.perf_counter() - started, "stages_s": self._evaluation_stages,
+        })))
+
+    def _frontier_stage(self, name, work, *args, **kwargs):
+        if self._evaluation_pub is None:
+            return work(*args, **kwargs)
+        started = time.perf_counter()
+        result = work(*args, **kwargs)
+        self._evaluation_stages[name] = time.perf_counter() - started
+        return result
 
     def _evaluate(self) -> None:
         if self._state == self.COMPLETE:
@@ -507,6 +549,7 @@ class ExplorerNode(Node):
 
         if self._state in (
             self.VALIDATING,
+            self.WAITING_FOR_PHYSICAL_READY,
             self.NAVIGATING,
         ):
             return
@@ -543,12 +586,12 @@ class ExplorerNode(Node):
             robot_y,
         )
 
-        grid = GridMap(
+        grid = self._frontier_stage("occupancy_grid", lambda: GridMap(
             width=msg.info.width,
             height=msg.info.height,
             data=tuple(msg.data),
             resolution_m=msg.info.resolution,
-        )
+        ))
 
         if not grid.in_bounds(*robot_cell):
             self.get_logger().warning(
@@ -559,14 +602,14 @@ class ExplorerNode(Node):
         if self._benchmark is not None and self._benchmark.metrics.started is None:
             self._observe("ready")
 
-        clusters = find_frontier_clusters(
+        clusters = self._frontier_stage("find_frontier_clusters", find_frontier_clusters,
             grid,
             robot_cell,
             clearance_m=self._clearance_m,
             min_cluster_size=self._min_cluster_size,
         )
 
-        ranked = rank_frontiers(
+        ranked = self._frontier_stage("rank_frontiers", rank_frontiers,
             grid,
             robot_cell,
             clusters,
@@ -594,7 +637,7 @@ class ExplorerNode(Node):
         self._observe("evaluation", clusters=len(clusters), usable=len(usable),
                       known_cells=known_count, state=self._state)
 
-        self._publish_markers(
+        self._frontier_stage("publish_markers", self._publish_markers,
             msg,
             clusters,
             usable,
@@ -844,12 +887,36 @@ class ExplorerNode(Node):
 
         if self._prepare_client is None:
             self._start_navigation()
-        elif not self._physical_graph_ready():
-            self._fail_latched_goal("physical graph is not ready")
+        else:
+            self._prepare_validated_goal()
+
+    def _prepare_validated_goal(self):
+        if not self._physical_graph_ready():
+            self._wait_for_physical_ready()
         elif self._nav_client.server_is_ready():
+            self._readiness_wait_started = None
+            self._set_state(self.VALIDATING, "preparing_physical_goal")
             self._request_motion(self._prepare_client, self._on_motion_prepared)
         else:
             self._fail_latched_goal("NavigateToPose server is not ready")
+
+    def _wait_for_physical_ready(self):
+        if self._readiness_wait_started is None:
+            self._readiness_wait_started = time.monotonic()
+            self.get_logger().info("Keeping validated frontier while waiting for physical readiness")
+        self._set_state(self.WAITING_FOR_PHYSICAL_READY, "physical_health_wait")
+
+    def _advance_readiness_wait(self):
+        blockers = self._physical_blockers()
+        if not blockers:
+            self._prepare_validated_goal()
+        elif time.monotonic() - self._readiness_wait_started >= 3.0:
+            self.get_logger().warning("Physical readiness unavailable for 3 s: " + ", ".join(blockers))
+            self._readiness_wait_started = None
+            self._latched_goal = None
+            self._reset_candidate()
+            self._set_state(self.SETTLING, "physical_health_timeout")
+            self._resume_after = time.monotonic() + self._settle_time_s
 
     def _request_motion(self, client, done):
         if self._shutting_down:
@@ -868,6 +935,8 @@ class ExplorerNode(Node):
 
     def _poll_motion_request(self):
         if self._motion_request is None:
+            if self._state == self.WAITING_FOR_PHYSICAL_READY and not self._shutting_down:
+                self._advance_readiness_wait()
             return
         client, future, deadline, done = self._motion_request
         if not future.done() and time.monotonic() < deadline:
@@ -920,8 +989,8 @@ class ExplorerNode(Node):
         if self._shutting_down:
             return
         if not self._physical_graph_ready():
-            self._revoke_prepared_motion()
-            self._fail_latched_goal("physical graph lost readiness before navigation")
+            self._wait_for_physical_ready()
+            self._request_motion(self._revoke_client, self._on_revocation_stop)
             return
         if self._latched_goal is None:
             self._set_state(self.SEARCHING, "no_latched_goal")

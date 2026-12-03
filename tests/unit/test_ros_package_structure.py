@@ -199,6 +199,7 @@ class PackageMetadataTests(unittest.TestCase):
             "robot_bringup": {},
 
             "robot_explorer": {
+                "physical_readiness_node": ("robot_explorer.physical_readiness", "main"),
                 "explorer_node": (
                     "robot_explorer.explorer_node",
                     "main",
@@ -681,13 +682,15 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         env["include"].assert_called_once_with("robot_bringup", "physical_nav.launch.py",
                                                config_path="robot.toml", enable_motion="true",
                                                manual_slam_validated="true", navigation_autostart="false")
-        params = env["Node"].call_args.kwargs["parameters"][0]
+        params = env["Node"].call_args_list[0].kwargs["parameters"][0]
         self.assertTrue(params["autonomous"])
         self.assertEqual(params["prepare_motion_service"], "/physical_base/prepare_autonomous_motion")
         self.assertEqual(params["stop_motion_service"], "/physical_base/stop")
-        self.assertEqual(params["physical_nav_manager"], "/lifecycle_manager_physical_navigation")
+        self.assertEqual(params["readiness_topic"], "/physical/timing")
+        self.assertEqual(params["revoke_motion_service"], "/physical_base/revoke_autonomous_motion")
+        self.assertEqual(env["Node"].call_args.kwargs["executable"], "physical_readiness_node")
         self.assertAlmostEqual(params["clearance_m"], 0.302842712)
-        env["OnProcessExit"].assert_called_once()
+        self.assertEqual(env["OnProcessExit"].call_count, 2)
 
 
 if __name__ == "__main__":

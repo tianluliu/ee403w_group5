@@ -25,6 +25,7 @@ setup(
     entry_points={
         "console_scripts": [
             "explorer_node = robot_explorer.explorer_node:main",
+            "physical_readiness_node = robot_explorer.physical_readiness:main",
         ],
     },
 )

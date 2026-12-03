@@ -75,7 +75,9 @@ class SupervisorObservationTests(unittest.TestCase):
         selected = {"_handle_no_usable_frontiers", "_observe", "finish_benchmark", "_set_state", "_evaluate_timed", "_publish_completion",
                     "_on_path_result", "_request_motion", "_poll_motion_request",
                     "_on_motion_prepared", "_on_completion_stop", "_revoke_prepared_motion",
-                    "_physical_graph_ready", "_evaluate", "_start_navigation"}
+                    "_physical_graph_ready", "_physical_blockers", "_evaluate", "_start_navigation",
+                    "_prepare_validated_goal", "_wait_for_physical_ready", "_advance_readiness_wait",
+                    "_on_revocation_stop", "_fail_latched_goal"}
         cls.body = [n for n in cls.body if isinstance(n, ast.Assign)
                     or isinstance(n, ast.FunctionDef) and n.name in selected]
         cls.bases = []
@@ -92,7 +94,14 @@ class SupervisorObservationTests(unittest.TestCase):
         node._benchmark = None
         node._stop_client = node._prepare_client = node._motion_request = None
         node._shutting_down = False
-        node._physical_readiness = None
+        node._readiness_topic = ""
+        node._physical_snapshot = None
+        node._readiness_wait_started = None
+        node._revoke_client = Mock()
+        node._latched_goal = None
+        node._settle_time_s = 2
+        node._failure_suppression_s = 20
+        node.get_clock = Mock(return_value=SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=1_000_000_000)))
         node._nav_client = Mock()
         node._nav_client.server_is_ready.return_value = True
         node._reset_candidate = Mock()
@@ -198,23 +207,116 @@ class PhysicalExplorerServiceTests(unittest.TestCase):
             self.assertEqual(node._start_navigation.call_count, expected)
         self.assertEqual(node._prepare_client.call_async.call_count, 2)
 
-    def test_missing_full_tf_blocks_evaluation_and_navigation(self):
+    def health(self, node, ready):
+        node._readiness_topic = "/physical/timing"
+        node._physical_snapshot = dict(ros_now_ns=1_000_000_000, ready=ready,
+                                       waiting=[] if ready else ["map->base_link"])
+
+    def test_strict_startup_and_transient_health_loss_keep_the_validated_goal(self):
+        from concurrent.futures import Future
         from types import SimpleNamespace
         from unittest.mock import Mock
 
         node = self.node()
-        node._physical_readiness = SimpleNamespace(ready=False)
+        node._readiness_topic = "/physical/timing"
         node._prepare_client = Mock()
-        node._nav_client = Mock()
-        node._fail_latched_goal = Mock()
-        node._revoke_prepared_motion = Mock()
-
-        node._evaluate()  # No map/TF state is accessed while waiting.
+        node._start_navigation = Mock()
+        goal = node._latched_goal = object()
+        node._evaluate()  # Cannot enter frontier evaluation before a healthy heartbeat.
+        self.health(node, False)
         self.validated_path(node)
-        node._start_navigation()  # Also covers losing readiness after a successful prepare.
+        self.assertEqual(node._state, node.WAITING_FOR_PHYSICAL_READY)
+        node._poll_motion_request()
         node._prepare_client.call_async.assert_not_called()
+        self.assertIs(node._latched_goal, goal)
+        self.assertEqual(node._suppressed, [])
+
+        response = Future()
+        node._prepare_client.call_async.return_value = response
+        self.health(node, True)
+        node._poll_motion_request()
+        node._prepare_client.call_async.assert_called_once()
+        node._start_navigation.assert_not_called()
+        response.set_result(SimpleNamespace(success=True, message="prepared"))
+        node._poll_motion_request()
+        self.assertIs(node._latched_goal, goal)
+        node._start_navigation.assert_called_once()
+
+    def test_expired_ready_heartbeat_cannot_authorize_preparation(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        node = self.node()
+        node._prepare_client = Mock()
+        node._latched_goal = object()
+        self.health(node, True)
+        node.get_clock.return_value.now = lambda: SimpleNamespace(nanoseconds=3_100_000_000)
+        self.validated_path(node)
+        self.assertEqual(node._state, node.WAITING_FOR_PHYSICAL_READY)
+        node._prepare_client.call_async.assert_not_called()
+
+    def test_sustained_health_loss_does_not_suppress_frontier(self):
+        from unittest.mock import Mock, patch
+
+        node = self.node()
+        node._prepare_client = Mock()
+        node._latched_goal = object()
+        self.health(node, False)
+        with patch("time.monotonic", return_value=10.0):
+            self.validated_path(node)
+        with patch("time.monotonic", return_value=13.01):
+            node._poll_motion_request()
+        self.assertEqual(node._state, node.SETTLING)
+        self.assertIsNone(node._latched_goal)
+        self.assertEqual(node._suppressed, [])
+        node._prepare_client.call_async.assert_not_called()
+        node.get_logger().warning.assert_called_with(
+            "Physical readiness unavailable for 3 s: map->base_link")
+
+    def test_health_lost_after_prepare_revokes_and_waits(self):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        node = self.node()
+        node._prepare_client = Mock()
+        prepared, revoked = Future(), Future()
+        node._prepare_client.call_async.return_value = prepared
+        node._revoke_client.call_async.return_value = revoked
+        goal = node._latched_goal = object()
+        self.health(node, True)
+        self.validated_path(node)
+        self.health(node, False)
+        prepared.set_result(SimpleNamespace(success=True, message="prepared"))
+        node._poll_motion_request()
+        node._revoke_client.call_async.assert_called_once()
         node._nav_client.send_goal_async.assert_not_called()
-        node._revoke_prepared_motion.assert_called_once()
+        self.assertIs(node._latched_goal, goal)
+        self.assertEqual(node._state, node.WAITING_FOR_PHYSICAL_READY)
+        self.assertEqual(node._suppressed, [])
+
+        self.health(node, True)
+        node._poll_motion_request()
+        self.assertEqual(node._prepare_client.call_async.call_count, 1)
+        revoked.set_result(SimpleNamespace(success=True, message="DISARM acknowledged"))
+        node._poll_motion_request()
+        node._prepare_client.call_async.return_value = Future()
+        node._poll_motion_request()
+        self.assertEqual(node._prepare_client.call_async.call_count, 2)
+
+    def test_real_path_failure_still_suppresses(self):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+
+        node = self.node()
+        node._latched_goal = SimpleNamespace(pose=SimpleNamespace(
+            position=SimpleNamespace(x=1.0, y=2.0)))
+        reply = Future()
+        reply.set_result(SimpleNamespace(status=6, result=SimpleNamespace(
+            path=SimpleNamespace(poses=[]))))
+        node._on_path_result(reply)
+        self.assertEqual(node._suppressed[0][:2], (1.0, 2.0))
+        self.assertEqual(node._state, node.SETTLING)
 
     def test_preparation_rejection_never_sends_navigation(self):
         from concurrent.futures import Future

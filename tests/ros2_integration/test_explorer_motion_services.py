@@ -31,3 +31,12 @@ class ExplorerMotionServiceTests(unittest.TestCase):
         result = PhysicalBase._prepare_autonomous(base, Trigger.Request(), Trigger.Response())
         self.assertFalse(result.success)
         base._prepare.assert_not_called()
+
+    def test_revoking_an_unused_preparation_preserves_operator_hold(self):
+        base = SimpleNamespace(_operator_hold=True, _clear_commands=Mock(),
+                               _session=SimpleNamespace(inhibit=Mock(return_value=True)))
+        result = PhysicalBase._revoke_autonomous(base, Trigger.Request(), Trigger.Response())
+        self.assertTrue(result.success)
+        self.assertTrue(base._operator_hold)
+        base._session.inhibit.assert_called_once()
+        base._clear_commands.assert_called_once()

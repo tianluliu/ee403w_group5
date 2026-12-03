@@ -3,14 +3,17 @@
 import json
 import time
 
-from nav_msgs.msg import Odometry
+import rclpy
+from nav_msgs.msg import OccupancyGrid, Odometry
 from nav2_msgs.srv import ManageLifecycleNodes
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
-from tf2_ros import TransformException
+from tf2_ros import Buffer, TransformException, TransformListener
 
 from .tf_diagnostics import stamp_ns
 
@@ -37,13 +40,19 @@ def localization_blockers(ages, edges, local_at_scan, map_received):
     return waiting
 
 
-class PhysicalReadiness:
-    def __init__(self, node, buffer, manager, map_ready):
-        self._node = node
-        self._buffer = buffer
-        self._map_ready = map_ready
-        self._startup = node.create_client(ManageLifecycleNodes, f"{manager}/manage_nodes")
-        self._status = node.create_client(Trigger, f"{manager}/is_active")
+class PhysicalReadiness(Node):
+    def __init__(self):
+        super().__init__("physical_readiness")
+        manager = self.declare_parameter(
+            "physical_nav_manager", "/lifecycle_manager_physical_navigation").value
+        self._buffer = Buffer()
+        self._tf_listener = TransformListener(self._buffer, self)
+        self._map_received = False
+        self._map_sub = self.create_subscription(
+            OccupancyGrid, "/map", self._on_map,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self._startup = self.create_client(ManageLifecycleNodes, f"{manager}/manage_nodes")
+        self._status = self.create_client(Trigger, f"{manager}/is_active")
         self._start_request = None
         self._startup_ok = False
         self._status_request = None
@@ -52,19 +61,23 @@ class PhysicalReadiness:
         self._receipt_periods = {}
         self._summary = None
         self.ready = False
-        self._publisher = node.create_publisher(String, "/physical/timing", 10)
-        self._scan_sub = node.create_subscription(
+        self._publisher = self.create_publisher(String, "/physical/timing", 10)
+        self._scan_sub = self.create_subscription(
             LaserScan, "/scan", lambda msg: self._sample("scan", msg), qos_profile_sensor_data)
-        self._odom_sub = node.create_subscription(
+        self._odom_sub = self.create_subscription(
             Odometry, "/odom", lambda msg: self._sample("odom", msg), qos_profile_sensor_data)
-        self._timer = node.create_timer(1.0, self._tick)
+        self._timer = self.create_timer(1.0, self._tick)
+
+    def _on_map(self, msg):
+        self._map_received = (msg.header.frame_id == "map"
+                              and msg.info.width > 0 and msg.info.height > 0)
 
     def _sample(self, name, msg):
         arrival = time.monotonic()
         previous = self._samples.get(name)
         if previous is not None:
             self._receipt_periods[name] = arrival - previous[1]
-        self._samples[name] = (msg, arrival, self._node.get_clock().now().nanoseconds)
+        self._samples[name] = (msg, arrival, self.get_clock().now().nanoseconds)
 
     def _lookup(self, parent, child, when, errors):
         try:
@@ -78,7 +91,7 @@ class PhysicalReadiness:
             if localization_ready and self._startup.service_is_ready():
                 req = ManageLifecycleNodes.Request(command=ManageLifecycleNodes.Request.STARTUP)
                 self._start_request = self._startup.call_async(req)
-                self._node.get_logger().info("Physical scan, odom and SLAM TF ready; activating Nav2")
+                self.get_logger().info("Physical scan, odom and SLAM TF ready; activating Nav2")
             return False
 
         if not self._startup_ok:
@@ -102,7 +115,7 @@ class PhysicalReadiness:
         return monotonic_now < self._active_until
 
     def _tick(self):
-        now = self._node.get_clock().now()
+        now = self.get_clock().now()
         monotonic_now = time.monotonic()
         latest = Time(clock_type=now.clock_type)
         latest_errors, scan_errors = {}, {}
@@ -122,7 +135,7 @@ class PhysicalReadiness:
                 for parent, child in [*_EDGES, ("odom", "laser"), ("map", "laser")]
             }
         waiting = localization_blockers(
-            ages, edge_ages, scan_tf.get("odom->laser", False), self._map_ready())
+            ages, edge_ages, scan_tf.get("odom->laser", False), self._map_received)
         if not self._update_lifecycle(not waiting, monotonic_now):
             waiting.append("Nav2 active")
         self.ready = not waiting
@@ -151,5 +164,17 @@ class PhysicalReadiness:
                     "SLAM /map, map->odom, map->base_link and Nav2 active; Explorer AUTONOMOUS")
                    if self.ready else "Waiting for physical readiness: " + ", ".join(waiting))
         if summary != self._summary:
-            self._node.get_logger().info(summary)
+            self.get_logger().info(summary)
             self._summary = summary
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = PhysicalReadiness()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()

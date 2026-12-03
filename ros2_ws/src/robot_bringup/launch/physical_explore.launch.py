@@ -26,7 +26,8 @@ def _exploration_actions(context):
     if autonomous:
         parameters.update(prepare_motion_service="/physical_base/prepare_autonomous_motion",
                           stop_motion_service="/physical_base/stop",
-                          physical_nav_manager="/lifecycle_manager_physical_navigation")
+                          readiness_topic="/physical/timing",
+                          revoke_motion_service="/physical_base/revoke_autonomous_motion")
     explorer = Node(package="robot_explorer", executable="explorer_node", output="screen",
                     parameters=[parameters])
     actions = [
@@ -36,9 +37,13 @@ def _exploration_actions(context):
         explorer,
     ]
     if autonomous:
-        actions.insert(0, RegisterEventHandler(OnProcessExit(target_action=explorer, on_exit=[
-            EmitEvent(event=Shutdown(reason="physical autonomous explorer exited")),
-        ])))
+        readiness = Node(package="robot_explorer", executable="physical_readiness_node", output="screen",
+                         parameters=[{"use_sim_time": False}])
+        for node, name in ((explorer, "explorer"), (readiness, "readiness monitor")):
+            actions.insert(0, RegisterEventHandler(OnProcessExit(target_action=node, on_exit=[
+                EmitEvent(event=Shutdown(reason=f"physical {name} exited")),
+            ])))
+        actions.append(readiness)
     return actions
 
 

@@ -192,6 +192,25 @@ parameters. SLAM Toolbox filters incoming scans in `odom` first.
 `restamp_tf` only changes the timestamp of the outgoing `map -> odom`
 broadcast; it cannot repair missing input TF history.
 
+### Physical readiness false negatives after startup
+
+In the following Pi run, SLAM connected the TF tree, Nav2 activated, and
+the planner returned paths of 34–48 poses. The rover stayed disarmed
+because the explorer rejected validated paths on transient unready
+snapshots. At those snapshots the scan-time TF lookups still worked,
+but local scan and odometry callbacks were about 1.2–1.5 s behind.
+The readiness timer, its subscriptions, and the synchronous frontier
+evaluation previously shared the explorer's single-threaded executor.
+
+Powered physical runs now launch a separate readiness process. The
+initial Nav2 lifecycle and TF checks stay strict. A validated goal waits
+through a transient health drop and is retried when readiness returns.
+After three seconds of observed unavailability it is released without
+frontier suppression. If already prepared, the explorer confirms a
+revocation before trying again. `/physical/frontier_timing` reports the
+evaluation and per-stage runtimes for comparison on the next Pi run.
+Movement and full-load performance of this revision remain unverified.
+
 ## Demo-only work
 
 A local RF2O handheld-LiDAR workspace may exist under `~/handheld_lidar_demo`. It is not part of the production architecture unless explicitly adopted.

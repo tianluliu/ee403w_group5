@@ -62,6 +62,8 @@ class PhysicalBase(Node):
             self._prepare_service = self.create_service(Trigger, "~/prepare_motion", self._prepare)
             self._autonomous_prepare_service = self.create_service(
                 Trigger, "~/prepare_autonomous_motion", self._prepare_autonomous)
+            self._revoke_service = self.create_service(
+                Trigger, "~/revoke_autonomous_motion", self._revoke_autonomous)
             self._subscriber = self.create_subscription(TwistStamped, "/cmd_vel", self._on_command, 1)
 
         transport = SerialTransport(cfg.serial.arduino_port, baud=cfg.serial.arduino_baud)
@@ -137,6 +139,16 @@ class PhysicalBase(Node):
             response.message = "physical base is held; autonomous preparation refused"
             return response
         return self._prepare(request, response)
+
+    def _revoke_autonomous(self, _request, response):
+        # The explorer may abandon an unused preparation. Acknowledging DISARM
+        # cannot clear an existing operator or watchdog hold.
+        self._clear_commands()
+        response.success = self._session.inhibit()
+        if not response.success:
+            self._operator_hold = True
+        response.message = "DISARM acknowledged" if response.success else "DISARM unconfirmed"
+        return response
 
     def _poll(self):
         if self._fault:

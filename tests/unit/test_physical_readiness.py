@@ -16,7 +16,7 @@ class PhysicalReadinessTests(unittest.TestCase):
         source.body = [node for node in source.body if not isinstance(node, (ast.Import, ast.ImportFrom))]
         request = Mock()
         request.STARTUP = 0
-        self.env = {"ManageLifecycleNodes": SimpleNamespace(Request=request)}
+        self.env = {"Node": object, "ManageLifecycleNodes": SimpleNamespace(Request=request)}
         exec(compile(source, str(path), "exec"), self.env)
         self.ages = {"scan": (0.4, 0.05), "odom": (0.02, 0.02)}
         self.edges = {"odom->base_link": 0.02, "map->odom": 0.2, "base_link->laser": 0,
@@ -40,7 +40,7 @@ class PhysicalReadinessTests(unittest.TestCase):
     def test_lifecycle_startup_waits_for_localization_and_reports_active(self):
         readiness = self.env["PhysicalReadiness"]
         gate = readiness.__new__(readiness)
-        gate._node = Mock()
+        gate.get_logger = Mock()
         gate._startup = Mock()
         gate._startup.call_async.return_value = Future()
         gate._status = Mock()
