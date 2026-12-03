@@ -1,6 +1,8 @@
 """Static physical Nav2 configuration checks on hosts without ROS/PyYAML."""
 
+import json
 import re
+import tomllib
 import unittest
 
 from _bootstrap import REPO_ROOT
@@ -42,3 +44,36 @@ class PhysicalNavConfigTests(unittest.TestCase):
             self.assertRegex(collision, "(?m)" + pattern)
         self.assertIn("max_velocity:\n    - 0.08\n    - 0.0\n    - 0.4",
                       physical["velocity_smoother"])
+
+    def test_physical_zones_enclose_the_padded_footprint_and_preserve_approach(self):
+        collision = self.sections(self.physical)["collision_monitor"]
+        zones = dict(re.findall(r"(?ms)^    (HardStop|SlowZone|FootprintApproach):\n"
+                                r"(.*?)(?=^    \S|\Z)", collision))
+
+        def points(name):
+            return json.loads(re.search(r'^      points: "(.*)"$', zones[name], re.MULTILINE)[1])
+
+        self.assertIn("polygons:\n    - HardStop\n    - SlowZone\n    - FootprintApproach", collision)
+        hard = points("HardStop")
+        slow = points("SlowZone")
+        self.assertEqual(hard, [[0.28, 0.28], [0.28, -0.28], [-0.28, -0.28], [-0.28, 0.28]])
+        self.assertEqual(slow, [[0.40, 0.36], [0.40, -0.36], [-0.36, -0.36], [-0.36, 0.36]])
+        body = tomllib.loads((REPO_ROOT / "config/robot.toml").read_text())["body"]
+        for axis in (0, 1):
+            coords = [point[axis] for point in body["footprint"]]
+            self.assertGreaterEqual(max(point[axis] for point in hard) - max(coords),
+                                    body["footprint_padding_m"] + 0.05)
+            self.assertGreaterEqual(min(coords) - min(point[axis] for point in hard),
+                                    body["footprint_padding_m"] + 0.05)
+        for name, action, topic in (("HardStop", "stop", "physical_hard_stop"),
+                                    ("SlowZone", "slowdown", "physical_slow_zone")):
+            for value in (f"action_type: {action}", "min_points: 2", "visualize: true",
+                          "enabled: true", f"polygon_pub_topic: {topic}"):
+                self.assertIn(value, zones[name])
+        self.assertIn("slowdown_ratio: 0.35", zones["SlowZone"])
+        for value in ("action_type: approach", "time_before_collision: 2.0",
+                      "simulation_time_step: 0.05", "min_points: 3", "enabled: true",
+                      "footprint_topic: /local_costmap/published_footprint"):
+            self.assertIn(value, zones["FootprintApproach"])
+        self.assertNotIn("HardStop", self.sim)
+        self.assertNotIn("SlowZone", self.sim)

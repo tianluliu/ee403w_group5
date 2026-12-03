@@ -247,6 +247,23 @@ goal. The controller, collision geometry, progress checker, and Uno
 firmware are unchanged. This lease behavior still needs the powered Pi
 rerun.
 
+### Physical collision envelope verification
+
+The `bb69133` run demonstrated extended powered exploration, multiple
+successful frontier goals, recovery motion, and exploration completion.
+The operator also reported obstacle contacts and manually moved the rover
+away from objects. This is evidence of functional exploration, with
+collision avoidance still unvalidated. Data after manual relocation under
+a running autonomous stack is unsuitable for collision validation.
+
+The physical profile now adds a provisional all-direction HardStop at
+±0.28 m, a larger SlowZone with a 0.35 velocity scale, and a 2.0 s
+FootprintApproach horizon using 0.05 s steps. The RPP check and final
+Collision Monitor velocity routing are retained. Verify the measured rigid
+extents and run the unpowered scan/output checks before another powered
+trial. The C1 scan plane is about 0.127 m high; objects outside that plane
+remain a hardware sensing limitation.
+
 ## Demo-only work
 
 A local RF2O handheld-LiDAR workspace may exist under `~/handheld_lidar_demo`. It is not part of the production architecture unless explicitly adopted.

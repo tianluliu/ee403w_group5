@@ -899,3 +899,96 @@ and `session_revoke_reason` with `mcu_status`. A fresh collision-monitor
 zero shows zero duty with `zero_due_to_stale_cmd: false`. A command gap
 inside a valid lease shows zero duty with `zero_due_to_stale_cmd: true`.
 The Pi write-timeout, collision monitor and controller settings carry over.
+
+### Verify physical collision envelopes before powered autonomy
+
+The current physical profile checks `HardStop`, `SlowZone`, and
+`FootprintApproach` in that order. HardStop covers x/y from −0.28 to
++0.28 m in `base_link` and zeroes all commanded motion with two points
+inside. SlowZone covers x from −0.36 to +0.40 m and y from −0.36 to
++0.36 m. With two points inside it applies a 0.35 velocity scale unless
+another zone requires a stricter response. FootprintApproach remains
+active with a 2.0 s prediction horizon, 0.05 s steps, and three points.
+The real C1 scan timeout stays 0.75 s. RPP collision checking remains
+enabled upstream. [Nav2 Jazzy Collision Monitor](https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/core_servers/collision_monitor/configuring_collision_monitor_node/)
+
+#### Measure the envelope
+
+With the rover stationary, project the axle midpoint (`base_link` x/y
+origin) onto the floor. Measure maximum forward and rear extent from
+that origin and maximum left and right extent from the centerline.
+Include the outside of the tires, mounts, rigid protrusions, and wiring.
+Record all four measurements separately. Check that the provisional
+0.40 × 0.40 m footprint encloses the rover. HardStop adds 8 cm per side
+beyond that unpadded footprint, or 6 cm beyond its 0.02 m pad. If an
+extent exceeds 0.20 m, update the measured footprint in `robot.toml` and
+enlarge the HardStop and SlowZone in `config/nav2_physical.yaml` to keep
+their margins before powered testing.
+
+The C1 sees only returns in its scan plane, about 0.127 m above the
+floor. Low furniture bases, shoes, cables, and some angled or reflective
+surfaces may return too few usable points or none at all. The software
+zones act on scan points and cannot make those objects visible. Use
+test obstacles that clearly cross the scan plane. A bumper, low-mounted
+ranging, or depth sensing would be needed to cover obstacles outside
+the plane.
+
+#### Check visualization and velocity output with motor power disconnected
+
+Stop any autonomous launch. Disconnect motor power and use the Pi
+terminal setup above. Start physical Nav2 with the tracked or a
+motor-disabled Pi config and leave all goal clients idle.
+
+```bash
+ros2 launch robot_bringup physical_nav.launch.py enable_motion:=false
+```
+
+In separate sourced terminals, start Foxglove and verify the monitor is
+active and the base has no velocity subscriber.
+
+```bash
+ros2 launch foxglove_bridge foxglove_bridge_launch.xml
+ros2 lifecycle get /collision_monitor
+ros2 param get /physical_base enable_motion
+ros2 topic info /cmd_vel --verbose
+```
+
+Connect Foxglove to `ws://<PI-IP>:8765`. In a top-down 3D panel, set the
+fixed frame to `map` once the SLAM map exists. Enable `/scan`,
+`/local_costmap/costmap`, `/local_costmap/published_footprint`,
+`/physical_hard_stop`, `/physical_slow_zone`, and the `base_link` TF axes.
+The zones are `PolygonStamped` topics. Confirm that visible laser points
+line up with the placed box, the costmap footprint encloses the measured
+chassis, and both zones extend beyond it. [Foxglove 3D panel](https://docs.foxglove.dev/docs/visualization/panels/3d)
+
+With motor power still disconnected and no navigation goal active, send a
+short test stream to the Collision Monitor input. Observe its output in
+other sourced terminals. Use this test publisher only in the unpowered
+verification launch.
+
+```bash
+ros2 topic echo /cmd_vel --field twist
+ros2 topic echo /collision_monitor_state
+ros2 topic pub --times 50 -r 10 /cmd_vel_smoothed geometry_msgs/msg/TwistStamped \
+  '{header: {stamp: now, frame_id: base_link}, twist: {linear: {x: 0.08}}}'
+```
+
+With clear space, expect a nonzero output. Move the **box**, not the
+rover, so at least two visible points enter only SlowZone. Expect
+`SlowZone` and no more than 0.028 m/s from the 0.08 m/s input. Then place
+the box so at least two points are clearly inside HardStop. Expect
+`HardStop` and zero linear and angular output. Repeat at the rear and
+both sides. Keep the rover unpowered until these checks pass. Stop the
+test publisher and the verification launch before starting the powered
+autonomous launch.
+
+#### Manual relocation ends the run
+
+Do not pick up, translate, or rotate the rover by hand while autonomous
+SLAM/Nav2 is running. Encoder odometry cannot observe a lift or a slide,
+and manual relocation can invalidate the map-to-pose relationship. To
+relocate, call `/physical_base/stop` and confirm DISARM, stop the
+autonomous launch, place the rover at the new starting pose, then restart
+physical SLAM and autonomous exploration. If the rover was relocated
+before shutdown, exclude data after the relocation from
+collision-navigation validation.

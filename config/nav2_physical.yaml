@@ -240,13 +240,33 @@ collision_monitor:
     base_shift_correction: true
     stop_pub_timeout: 2.0
     polygons:
+    - HardStop
+    - SlowZone
     - FootprintApproach
+    # Provisional envelopes about base_link. Verify the rigid extents on the rover.
+    HardStop:
+      type: polygon
+      points: "[[0.28, 0.28], [0.28, -0.28], [-0.28, -0.28], [-0.28, 0.28]]"
+      action_type: stop
+      min_points: 2
+      visualize: true
+      polygon_pub_topic: physical_hard_stop
+      enabled: true
+    SlowZone:
+      type: polygon
+      points: "[[0.40, 0.36], [0.40, -0.36], [-0.36, -0.36], [-0.36, 0.36]]"
+      action_type: slowdown
+      slowdown_ratio: 0.35
+      min_points: 2
+      visualize: true
+      polygon_pub_topic: physical_slow_zone
+      enabled: true
     FootprintApproach:
       type: polygon
       action_type: approach
       footprint_topic: /local_costmap/published_footprint
-      time_before_collision: 1.2
-      simulation_time_step: 0.1
+      time_before_collision: 2.0
+      simulation_time_step: 0.05
       min_points: 3
       visualize: false
       enabled: true
