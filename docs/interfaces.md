@@ -22,6 +22,7 @@ Status: current software interfaces for the documented baseline. Simulation/ROS 
 | `/cmd_vel` | `geometry_msgs/TwistStamped` | physical collision monitor or manual operator in hardware-only mode | `physical_base` | motion opt-in |
 | `/odom` | `nav_msgs/Odometry` | `mock_robot_node` or `physical_base`, depending on launch | Nav2/TF consumers | physical path requires calibration |
 | `/physical/encoders` | `std_msgs/String` JSON | `physical_base` at 1 Hz | operator | raw counts, wheel-forward deltas and velocities, pose, link/MCU state |
+| `/physical/motion_trace` | `std_msgs/String` JSON | `physical_base` with trace enabled | calibration and run analysis | encoder and trace stamps, odometry, acknowledged wire duties, freshness, lease and hold status |
 | `/physical/base_fault` | `std_msgs/String`, transient local | `physical_base` on hard fault | autonomous explorer and operator | latched restart-required fault reason |
 | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | `physical_base` at 1 Hz | operator | Uno health |
 | `/map` | `nav_msgs/OccupancyGrid` | SLAM Toolbox | Nav2, explorer, visualization | implemented |

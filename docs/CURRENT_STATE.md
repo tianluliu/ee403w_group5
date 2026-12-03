@@ -472,11 +472,32 @@ can evaluate bounded straight retreats and either signed turn, but
 does not change live geometry or route motion before physical
 measurement and validation.
 
-A separately approved geometry profile can now supply the rectangular
-axle-relative envelope to both costmaps, frontier clearance, and the
-physical recovery action. The action checks fresh scan and odom TF,
-the existing HardStop envelopes, and the measured stopping sweep.
-It can request a shorter reverse or choose either signed turn. The
-legacy launch remains the default. The gated profile, signed-turn
-pipeline and loaded calibration still need validation on the Pi and
-rover before physical acceptance. NavFn and RPP remain configured.
+An explicitly approved local profile supplies the axle-relative rectangle
+to both costmaps, frontier clearance, and the physical recovery action.
+The action and Collision Monitor use the same generated HardStop polygons,
+which add the measured braking envelopes to the existing protection.
+Recovery checks fresh scan and odom TF, can choose a shorter reverse, and
+ranks feasible signed turns by swept clearance. A stationary turn aborts
+after three seconds. A progressing slowed turn has up to seven seconds
+to reach the same 0.35 rad bound.
+
+The gated Nav2 tree replans at 2 Hz without discarding live obstacle
+observations on planner failure. The global costmap updates at 2 Hz and
+NavFn plans in known space with 0.08 m goal tolerance. NavFn and RPP
+remain configured. The ungated profile is the default. Physical geometry,
+loaded braking, and autonomous deployment still require on-rover validation.
+After a failed bounded recovery, the gated tree propagates the BackUp
+result to the explorer. The explorer enters TRAPPED after acknowledged
+STOP/DISARM even if navigation made progress before the obstruction.
+
+The motor-free Jazzy planner comparison uses the same 5 cm costmap and
+synthetic asymmetric footprint for both plugins. Over 10 action calls per
+case, NavFn took 0.77 ms median in open space, 2.26 ms around the obstacle,
+and 2.95 ms into the constrained bay. Smac State Lattice with the stock
+0.5 m differential primitives took 5.45 ms in open space. It returned
+`NO_VALID_PATH` on all detour and bay-heading requests, with respective
+median action times of 49.73 and 38.92 ms. NavFn's bay result provides no
+proof that the terminal heading is executable. The comparison measures
+planner calls on an ARM64 Jazzy VM, with no controller execution. Reproduce
+it in an isolated ROS domain using
+`ROS_DOMAIN_ID=73 python3 scripts/compare_physical_planners.py`.

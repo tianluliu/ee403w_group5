@@ -30,7 +30,8 @@ The team reports a successful Uno watchdog and motor bench test. The physical
 ROS branch adds USB serial, encoder odometry, live C1 input, and staged
 hardware, SLAM, navigation, and opt-in autonomous exploration launches. Motors default
 to disabled. Start with the [Pi physical bringup](docs/RUNBOOK.md#physical-robot-bringup-on-the-pi).
-Geometry calibration and the physical ROS checks are pending.
+The [geometry calibration workflow](docs/RUNBOOK.md#consolidated-geometry-deployment-calibration)
+covers measured footprint, loaded response and the gated recovery deployment.
 
 See [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md) for exact implementation status.
 

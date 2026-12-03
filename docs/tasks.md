@@ -90,6 +90,11 @@ After baseline metrics exist:
 - [ ] verify the published provisional `base_link -> laser` and physical forward alignment
 - [x] implement the physical `odom -> base_link` publisher
 - [x] verify initial encoder calibration, positive forward odometry, and `odom -> base_link` on the Pi
+- [ ] Measure the rigid axle-relative outline and caster sweep, then capture
+  loaded breakaway and stopping bounds in four directions using the geometry
+  calibration runbook.
+- [ ] Approve a measured profile and demonstrate a proactive detour, bounded
+  retreat and turn, and STOP/DISARM in both recorded rear-obstacle layouts.
 - [ ] verify positive yaw on a hand-pushed counterclockwise turn
 - [ ] refine radius with a measured straight roll and track width with a measured full turn
 - [ ] verify sole TF ownership in the full physical SLAM graph
