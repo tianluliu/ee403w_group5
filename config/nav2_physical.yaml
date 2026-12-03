@@ -240,27 +240,101 @@ collision_monitor:
     base_shift_correction: true
     stop_pub_timeout: 2.0
     polygons:
-    - HardStop
-    - SlowZone
+    - VelocityPolygonHardStop
+    - VelocityPolygonSlow
     - FootprintApproach
-    # Provisional envelopes about base_link. Verify the rigid extents on the rover.
-    HardStop:
-      type: polygon
-      points: "[[0.28, 0.28], [0.28, -0.28], [-0.28, -0.28], [-0.28, 0.28]]"
+    # First inclusive match wins. Put rotation first at the shared deadband edge.
+    VelocityPolygonHardStop:
+      type: velocity_polygon
       action_type: stop
       min_points: 2
       visualize: true
       polygon_pub_topic: physical_hard_stop
       enabled: true
-    SlowZone:
-      type: polygon
-      points: "[[0.40, 0.36], [0.40, -0.36], [-0.36, -0.36], [-0.36, 0.36]]"
+      holonomic: false
+      velocity_polygons: [rotate_left, rotate_right, forward, backward, stopped, fallback]
+      rotate_left:
+        points: "[[0.32, 0.32], [0.32, -0.32], [-0.32, -0.32], [-0.32, 0.32]]"
+        linear_min: -0.0005
+        linear_max: 0.0005
+        theta_min: 0.001
+        theta_max: 0.4
+      rotate_right:
+        points: "[[0.32, 0.32], [0.32, -0.32], [-0.32, -0.32], [-0.32, 0.32]]"
+        linear_min: -0.0005
+        linear_max: 0.0005
+        theta_min: -0.4
+        theta_max: -0.001
+      forward:
+        points: "[[0.28, 0.28], [0.28, -0.28], [-0.22, -0.28], [-0.22, 0.28]]"
+        linear_min: 0.0005
+        linear_max: 0.08
+        theta_min: -0.4
+        theta_max: 0.4
+      backward:
+        points: "[[0.22, 0.28], [0.22, -0.28], [-0.28, -0.28], [-0.28, 0.28]]"
+        linear_min: -0.04
+        linear_max: -0.0005
+        theta_min: -0.4
+        theta_max: 0.4
+      stopped:
+        points: "[[0.24, 0.24], [0.24, -0.24], [-0.24, -0.24], [-0.24, 0.24]]"
+        linear_min: -0.0005
+        linear_max: 0.0005
+        theta_min: -0.001
+        theta_max: 0.001
+      fallback:
+        points: "[[0.32, 0.32], [0.32, -0.32], [-0.32, -0.32], [-0.32, 0.32]]"
+        linear_min: -1.0
+        linear_max: 1.0
+        theta_min: -3.2
+        theta_max: 3.2
+    VelocityPolygonSlow:
+      type: velocity_polygon
       action_type: slowdown
       slowdown_ratio: 0.35
       min_points: 2
       visualize: true
       polygon_pub_topic: physical_slow_zone
       enabled: true
+      holonomic: false
+      velocity_polygons: [rotate_left, rotate_right, forward, backward, stopped, fallback]
+      rotate_left:
+        points: "[[0.36, 0.36], [0.36, -0.36], [-0.36, -0.36], [-0.36, 0.36]]"
+        linear_min: -0.0005
+        linear_max: 0.0005
+        theta_min: 0.001
+        theta_max: 0.4
+      rotate_right:
+        points: "[[0.36, 0.36], [0.36, -0.36], [-0.36, -0.36], [-0.36, 0.36]]"
+        linear_min: -0.0005
+        linear_max: 0.0005
+        theta_min: -0.4
+        theta_max: -0.001
+      forward:
+        points: "[[0.40, 0.36], [0.40, -0.36], [-0.22, -0.36], [-0.22, 0.36]]"
+        linear_min: 0.0005
+        linear_max: 0.08
+        theta_min: -0.4
+        theta_max: 0.4
+      backward:
+        points: "[[0.22, 0.36], [0.22, -0.36], [-0.36, -0.36], [-0.36, 0.36]]"
+        linear_min: -0.04
+        linear_max: -0.0005
+        theta_min: -0.4
+        theta_max: 0.4
+      stopped:
+        points: "[[0.32, 0.32], [0.32, -0.32], [-0.32, -0.32], [-0.32, 0.32]]"
+        linear_min: -0.0005
+        linear_max: 0.0005
+        theta_min: -0.001
+        theta_max: 0.001
+      fallback:
+        points: "[[0.40, 0.40], [0.40, -0.40], [-0.40, -0.40], [-0.40, 0.40]]"
+        linear_min: -1.0
+        linear_max: 1.0
+        theta_min: -3.2
+        theta_max: 3.2
     FootprintApproach:
       type: polygon
       action_type: approach

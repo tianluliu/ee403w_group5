@@ -132,9 +132,19 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
             self.fail(f"Expected {zone} with velocity {expected}, got {commands[-2:]}\n{log.read()}")
 
         check_obstacle(1.0, 0.0, 0.08, 0.0, (0.08, 0.0))
-        check_obstacle(0.32, math.pi / 2, 0.08, 0.0, (0.028, 0.0), "SlowZone")
-        check_obstacle(0.26, 0.0, 0.08, 0.0, (0.0, 0.0), "HardStop")
-        check_obstacle(1.0, 0.0, 0.08, 0.0, (0.08, 0.0))
-        check_obstacle(0.26, math.pi, -0.04, 0.0, (0.0, 0.0), "HardStop")
-        check_obstacle(1.0, 0.0, 0.08, 0.0, (0.08, 0.0))
-        check_obstacle(0.26, math.pi / 2, 0.0, 0.3, (0.0, 0.0), "HardStop")
+
+        # Keep the returns fixed while changing the command. Nav2 must switch
+        # the previously active stop polygon rather than retain it in recovery.
+        check_obstacle(0.26, 0.0, 0.08, 0.0, (0.0, 0.0), "VelocityPolygonHardStop")
+        check_obstacle(0.26, 0.0, -0.04, 0.0, (-0.04, 0.0))
+        check_obstacle(0.26, math.pi, -0.04, 0.0, (0.0, 0.0), "VelocityPolygonHardStop")
+        check_obstacle(0.26, math.pi, 0.08, 0.0, (0.08, 0.0))
+
+        for turn in (0.35, -0.35):
+            check_obstacle(0.27, math.pi / 2, 0.0, turn, (0.0, 0.0), "VelocityPolygonHardStop")
+            check_obstacle(0.38, math.pi / 2, 0.0, turn, (0.0, turn))
+
+        check_obstacle(0.34, 0.0, 0.08, 0.0, (0.028, 0.0), "VelocityPolygonSlow")
+        check_obstacle(0.34, 0.0, -0.04, 0.0, (-0.04, 0.0))
+        check_obstacle(0.32, math.pi, -0.04, 0.0, (-0.014, 0.0), "VelocityPolygonSlow")
+        check_obstacle(0.32, math.pi, 0.08, 0.0, (0.08, 0.0))

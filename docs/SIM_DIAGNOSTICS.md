@@ -97,7 +97,10 @@ ros2 param get /global_costmap/global_costmap transform_tolerance
 ros2 param dump /mock_robot > data/benchmarks/sim-04/mock-params.yaml
 ros2 param dump /slam_toolbox > data/benchmarks/sim-04/slam-params.yaml
 ros2 param dump /controller_server > data/benchmarks/sim-04/controller-params.yaml
-ros2 param dump /collision_monitor > data/benchmarks/sim-04/collision-params.yaml
+for param in source_timeout cmd_vel_in_topic cmd_vel_out_topic polygons FootprintApproach.min_points; do
+  printf '%s: ' "$param"
+  ros2 param get /collision_monitor "$param"
+done > data/benchmarks/sim-04/collision-params.txt
 ros2 param dump /bt_navigator > data/benchmarks/sim-04/navigator-params.yaml
 ros2 param dump /local_costmap/local_costmap > data/benchmarks/sim-04/local-costmap-params.yaml
 ros2 param dump /global_costmap/global_costmap > data/benchmarks/sim-04/global-costmap-params.yaml
@@ -107,6 +110,12 @@ ros2 topic info /tf_static --verbose > data/benchmarks/sim-04/tf-static-publishe
 ros2 topic info /map --verbose > data/benchmarks/sim-04/map-publishers.txt
 ros2 bag record -o data/benchmarks/sim-04/bag /cmd_vel /collision_monitor_state /map /tf /tf_static /odom /scan /plan /rosout /sim/control_diagnostics
 ```
+
+Query named Collision Monitor parameters rather than dumping the whole
+node. Nav2 Jazzy declares the optional, deprecated `max_points` parameter
+without a value when it uses `min_points`. A full dump can query that
+uninitialized parameter and emit a warning.
+
 
 Values above must be true/true/0.3/0.3/0.3. The existing collision monitor config
 uses `/collision_monitor_state`; verify it appears in `ros2 topic list`.

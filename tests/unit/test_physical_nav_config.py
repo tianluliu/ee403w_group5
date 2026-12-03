@@ -45,35 +45,73 @@ class PhysicalNavConfigTests(unittest.TestCase):
         self.assertIn("max_velocity:\n    - 0.08\n    - 0.0\n    - 0.4",
                       physical["velocity_smoother"])
 
-    def test_physical_zones_enclose_the_padded_footprint_and_preserve_approach(self):
+
+    def test_physical_velocity_polygons_cover_the_padded_footprint_in_each_direction(self):
         collision = self.sections(self.physical)["collision_monitor"]
-        zones = dict(re.findall(r"(?ms)^    (HardStop|SlowZone|FootprintApproach):\n"
-                                r"(.*?)(?=^    \S|\Z)", collision))
-
-        def points(name):
-            return json.loads(re.search(r'^      points: "(.*)"$', zones[name], re.MULTILINE)[1])
-
-        self.assertIn("polygons:\n    - HardStop\n    - SlowZone\n    - FootprintApproach", collision)
-        hard = points("HardStop")
-        slow = points("SlowZone")
-        self.assertEqual(hard, [[0.28, 0.28], [0.28, -0.28], [-0.28, -0.28], [-0.28, 0.28]])
-        self.assertEqual(slow, [[0.40, 0.36], [0.40, -0.36], [-0.36, -0.36], [-0.36, 0.36]])
+        zones = dict(re.findall(r"(?ms)^    (VelocityPolygonHardStop|VelocityPolygonSlow|FootprintApproach):"
+                                r"\n(.*?)(?=^    \S|\Z)", collision))
+        self.assertIn("polygons:\n    - VelocityPolygonHardStop\n    - VelocityPolygonSlow\n"
+                      "    - FootprintApproach", collision)
+        self.assertNotIn("max_points", self.physical)
         body = tomllib.loads((REPO_ROOT / "config/robot.toml").read_text())["body"]
-        for axis in (0, 1):
-            coords = [point[axis] for point in body["footprint"]]
-            self.assertGreaterEqual(max(point[axis] for point in hard) - max(coords),
-                                    body["footprint_padding_m"] + 0.05)
-            self.assertGreaterEqual(min(coords) - min(point[axis] for point in hard),
-                                    body["footprint_padding_m"] + 0.05)
-        for name, action, topic in (("HardStop", "stop", "physical_hard_stop"),
-                                    ("SlowZone", "slowdown", "physical_slow_zone")):
-            for value in (f"action_type: {action}", "min_points: 2", "visualize: true",
-                          "enabled: true", f"polygon_pub_topic: {topic}"):
-                self.assertIn(value, zones[name])
-        self.assertIn("slowdown_ratio: 0.35", zones["SlowZone"])
+        front = max(x for x, _ in body["footprint"]) + body["footprint_padding_m"]
+        rear = min(x for x, _ in body["footprint"]) - body["footprint_padding_m"]
+        order = ["rotate_left", "rotate_right", "forward", "backward", "stopped", "fallback"]
+        expected_limits = [
+            (-0.0005, 0.0005, 0.001, 0.4),
+            (-0.0005, 0.0005, -0.4, -0.001),
+            (0.0005, 0.08, -0.4, 0.4),
+            (-0.04, -0.0005, -0.4, 0.4),
+            (-0.0005, 0.0005, -0.001, 0.001),
+            (-1.0, 1.0, -3.2, 3.2),
+        ]
+        stop_shapes = [(0.32, -0.32, 0.32), (0.32, -0.32, 0.32),
+                       (0.28, -0.22, 0.28), (0.22, -0.28, 0.28),
+                       (0.24, -0.24, 0.24), (0.32, -0.32, 0.32)]
+        slow_shapes = [(0.36, -0.36, 0.36), (0.36, -0.36, 0.36),
+                       (0.40, -0.22, 0.36), (0.22, -0.36, 0.36),
+                       (0.32, -0.32, 0.32), (0.40, -0.40, 0.40)]
+        for zone_name, action, topic, shapes in (
+            ("VelocityPolygonHardStop", "stop", "physical_hard_stop", stop_shapes),
+            ("VelocityPolygonSlow", "slowdown", "physical_slow_zone", slow_shapes),
+        ):
+            zone = zones[zone_name]
+            for value in ("type: velocity_polygon", f"action_type: {action}", "min_points: 2",
+                          "visualize: true", "enabled: true", "holonomic: false",
+                          f"polygon_pub_topic: {topic}", f"velocity_polygons: [{', '.join(order)}]"):
+                self.assertIn(value, zone)
+            subzones = dict(re.findall(r"(?ms)^      (\w+):\n(.*?)(?=^      \S|\Z)", zone))
+            limits = []
+            for name, (x_max, x_min, side) in zip(order, shapes):
+                with self.subTest(zone=zone_name, direction=name):
+                    block = subzones[name]
+                    points = json.loads(re.search(r'^        points: "(.*)"$', block, re.M)[1])
+                    self.assertEqual(points,
+                                     [[x_max, side], [x_max, -side], [x_min, -side], [x_min, side]])
+                    self.assertGreaterEqual(x_max, front)
+                    self.assertLessEqual(x_min, rear)
+                    limits.append(tuple(float(re.search(rf"^        {key}: (\S+)$", block, re.M)[1])
+                                        for key in ("linear_min", "linear_max", "theta_min", "theta_max")))
+            self.assertEqual(limits, expected_limits)
+
+            def select(v, w):
+                return next((name for name, (v_min, v_max, w_min, w_max) in zip(order, limits)
+                             if v_min <= v <= v_max and w_min <= w <= w_max), None)
+
+            for v, w, name in ((0.001, 0, "forward"), (-0.001, 0, "backward"), (0, 0, "stopped"),
+                               (0, 0.35, "rotate_left"), (0, -0.35, "rotate_right"),
+                               (-0.0005, 0.4, "rotate_left"), (0.0005, -0.4, "rotate_right"),
+                               (0.08, 0.4, "forward"), (-0.04, -0.4, "backward"),
+                               (0.09, 0, "fallback")):
+                self.assertEqual(select(v, w), name)
+            for v in range(-40, 81):
+                for w in range(-40, 41):
+                    self.assertIn(select(v / 1000, w / 100), order[:-1])
+
+        self.assertIn("slowdown_ratio: 0.35", zones["VelocityPolygonSlow"])
         for value in ("action_type: approach", "time_before_collision: 2.0",
                       "simulation_time_step: 0.05", "min_points: 3", "enabled: true",
                       "footprint_topic: /local_costmap/published_footprint"):
             self.assertIn(value, zones["FootprintApproach"])
-        self.assertNotIn("HardStop", self.sim)
-        self.assertNotIn("SlowZone", self.sim)
+        self.assertNotIn("VelocityPolygonHardStop", self.sim)
+        self.assertNotIn("VelocityPolygonSlow", self.sim)

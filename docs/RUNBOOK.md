@@ -902,15 +902,35 @@ The Pi write-timeout, collision monitor and controller settings carry over.
 
 ### Verify physical collision envelopes before powered autonomy
 
-The current physical profile checks `HardStop`, `SlowZone`, and
-`FootprintApproach` in that order. HardStop covers x/y from −0.28 to
-+0.28 m in `base_link` and zeroes all commanded motion with two points
-inside. SlowZone covers x from −0.36 to +0.40 m and y from −0.36 to
-+0.36 m. With two points inside it applies a 0.35 velocity scale unless
-another zone requires a stricter response. FootprintApproach remains
-active with a 2.0 s prediction horizon, 0.05 s steps, and three points.
-The real C1 scan timeout stays 0.75 s. RPP collision checking remains
-enabled upstream. [Nav2 Jazzy Collision Monitor](https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/core_servers/collision_monitor/configuring_collision_monitor_node/)
+The physical profile checks `VelocityPolygonHardStop`,
+`VelocityPolygonSlow`, and `FootprintApproach` in that order. Stop
+still zeroes all velocity at two returns, and the slowdown factor is
+still 0.35 at two returns. The zone shapes now follow the incoming
+command, including when the rover is stationary and requesting escape.
+Both use the first inclusive match in the table. Distances are in
+metres relative to `base_link`. Command ranges are in m/s and rad/s.
+
+| First match | Linear x | Angular z | HardStop x, y | SlowZone x, y |
+|---|---|---|---|---|
+| rotate_left | ±0.0005 | +0.001 to +0.4 | both ±0.32 | both ±0.36 |
+| rotate_right | ±0.0005 | −0.4 to −0.001 | both ±0.32 | both ±0.36 |
+| forward | +0.0005 to +0.08 | ±0.4 | x −0.22 to +0.28, y ±0.28 | x −0.22 to +0.40, y ±0.36 |
+| backward | −0.04 to −0.0005 | ±0.4 | x −0.28 to +0.22, y ±0.28 | x −0.36 to +0.22, y ±0.36 |
+| stopped | ±0.0005 | ±0.001 | both ±0.24 | both ±0.32 |
+| fallback | ±1.0 | ±3.2 | both ±0.32 | both ±0.40 |
+
+The ±0.32 m rotation stop envelope covers the padded footprint's
+approximately 0.311 m corner radius. The broad fallback retains that
+rotation envelope for unexpected inputs within its ranges. The rover's
+velocity limits are unchanged. A front obstacle at +0.26 m blocks a
+forward command. The same points are outside both backward zones. A
+rear obstacle at −0.26 m behaves symmetrically for straight forward
+escape. FootprintApproach can still constrain movement along a predicted
+collision trajectory, and Nav2's backup behavior can independently reject
+a move against its costmap. If there is no safe escape, staying stopped is
+correct. FootprintApproach remains active at a 2.0 s horizon, 0.05 s steps,
+and three points. The C1 scan timeout stays 0.75 s and RPP collision checks
+remain enabled. [Nav2 Jazzy Collision Monitor](https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/core_servers/collision_monitor/configuring_collision_monitor_node/)
 
 #### Measure the envelope
 
@@ -919,11 +939,12 @@ origin) onto the floor. Measure maximum forward and rear extent from
 that origin and maximum left and right extent from the centerline.
 Include the outside of the tires, mounts, rigid protrusions, and wiring.
 Record all four measurements separately. Check that the provisional
-0.40 × 0.40 m footprint encloses the rover. HardStop adds 8 cm per side
-beyond that unpadded footprint, or 6 cm beyond its 0.02 m pad. If an
-extent exceeds 0.20 m, update the measured footprint in `robot.toml` and
-enlarge the HardStop and SlowZone in `config/nav2_physical.yaml` to keep
-their margins before powered testing.
+0.40 × 0.40 m footprint encloses the rover. Each translation stop
+extends to 0.28 m in the commanded direction and laterally, and to the
+0.22 m padded footprint on the trailing face. If an extent exceeds 0.20 m,
+update the measured footprint in `robot.toml` and resize the directional
+zones in `config/nav2_physical.yaml` before powered testing, including
+the rotation envelope for the measured padded corners.
 
 The C1 sees only returns in its scan plane, about 0.127 m above the
 floor. Low furniture bases, shoes, cables, and some angled or reflective
@@ -957,7 +978,10 @@ Connect Foxglove to `ws://<PI-IP>:8765`. In a top-down 3D panel, set the
 fixed frame to `map` once the SLAM map exists. Enable `/scan`,
 `/local_costmap/costmap`, `/local_costmap/published_footprint`,
 `/physical_hard_stop`, `/physical_slow_zone`, and the `base_link` TF axes.
-The zones are `PolygonStamped` topics. Confirm that visible laser points
+The zones are `PolygonStamped` topics and their shapes switch with the
+input command. Jazzy can skip updating the lower-priority SlowZone while
+the HardStop is active. Inspect it separately from a clear position.
+Confirm that visible laser points
 line up with the placed box, the costmap footprint encloses the measured
 chassis, and both zones extend beyond it. [Foxglove 3D panel](https://docs.foxglove.dev/docs/visualization/panels/3d)
 
@@ -973,14 +997,31 @@ ros2 topic pub --times 50 -r 10 /cmd_vel_smoothed geometry_msgs/msg/TwistStamped
   '{header: {stamp: now, frame_id: base_link}, twist: {linear: {x: 0.08}}}'
 ```
 
-With clear space, expect a nonzero output. Move the **box**, not the
-rover, so at least two visible points enter only SlowZone. Expect
-`SlowZone` and no more than 0.028 m/s from the 0.08 m/s input. Then place
-the box so at least two points are clearly inside HardStop. Expect
-`HardStop` and zero linear and angular output. Repeat at the rear and
-both sides. Keep the rover unpowered until these checks pass. Stop the
-test publisher and the verification launch before starting the powered
+With clear space, expect 0.08 m/s. Move the **box**, not the rover.
+Place it about 0.34 m in front so at least two returns enter only the
+forward slowdown zone. Expect `VelocityPolygonSlow` and at most
+0.028 m/s. Move the box to about 0.26 m in front and expect
+`VelocityPolygonHardStop` with zero output. With that box in the same
+place and the rear clear, switch the test command to reverse.
+
+```bash
+ros2 topic pub --times 50 -r 10 /cmd_vel_smoothed geometry_msgs/msg/TwistStamped \
+  '{header: {stamp: now, frame_id: base_link}, twist: {linear: {x: -0.04}}}'
+```
+
+Confirm the zones switch, allowing the reverse command away from that
+front box. Put the box at about −0.26 m with the front clear and reverse
+the experiment. Confirm reverse is zero and forward escape is allowed.
+Repeat with a zero-linear, signed angular command and a box in the
+rotation envelope. Keep the rover unpowered until the checks pass.
+Stop the test publisher and the verification launch before the powered
 autonomous launch.
+
+Inspect `ros2 param get /collision_monitor FootprintApproach.min_points`
+rather than dumping the whole node's parameters. Jazzy declares optional
+legacy `max_points` entries for compatibility. Reading those unset values
+through a blanket parameter query can trigger the warning even though
+Collision Monitor is using `min_points`.
 
 #### Manual relocation ends the run
 

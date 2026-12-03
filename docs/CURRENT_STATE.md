@@ -256,13 +256,17 @@ away from objects. This is evidence of functional exploration, with
 collision avoidance still unvalidated. Data after manual relocation under
 a running autonomous stack is unsuitable for collision validation.
 
-The physical profile now adds a provisional all-direction HardStop at
-±0.28 m, a larger SlowZone with a 0.35 velocity scale, and a 2.0 s
-FootprintApproach horizon using 0.05 s steps. The RPP check and final
-Collision Monitor velocity routing are retained. Verify the measured rigid
-extents and run the unpowered scan/output checks before another powered
-trial. The C1 scan plane is about 0.127 m high; objects outside that plane
-remain a hardware sensing limitation.
+The `1be8650` run validated slowdown and stopping before contact, but
+the static stop box also blocked escape from the same obstacle. The
+physical profile now selects translation, turn, or stopped/fallback
+envelopes from the incoming velocity. Forward and backward shapes
+protect the direction of travel while allowing a straight retreat
+from an obstacle on the opposite side outside the padded footprint.
+Rotation uses a ±0.32 m stop envelope for the padded corner sweep.
+FootprintApproach, RPP collision checking, and scan-age stopping remain
+in the physical stack. The directional response still needs the
+motor-disconnected Pi checks and powered rerun. The C1 scan plane is
+about 0.127 m high; objects outside it remain a sensing limitation.
 
 ## Demo-only work
 
