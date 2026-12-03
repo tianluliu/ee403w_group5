@@ -157,6 +157,7 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
 
         stop = "VelocityPolygonHardStop"
         slow = "VelocityPolygonSlow"
+        reverse_slow = "VelocityPolygonSlowReverse"
         # Losing one of two returns no longer clears the stop. Losing every
         # return clears the obstacle, but does not change the selected polygon.
         forward = check_obstacle([0.39, 0.39], 0.0, 0.05, 0.0, (0.0, 0.0), stop)
@@ -179,7 +180,8 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
 
         check_obstacle([0.55], 0.0, 0.05, 0.0, (0.01, 0.0), slow)
         check_obstacle([0.55], 0.0, -0.04, 0.0, (-0.04, 0.0))
-        check_obstacle([0.55], math.pi, -0.04, 0.0, (-0.008, 0.0), slow)
+        check_obstacle([0.55], math.pi, -0.025, 0.0, (-0.020, 0.0), reverse_slow)
+        check_obstacle([0.55], math.pi, -0.04, 0.0, (-0.032, 0.0), reverse_slow)
         check_obstacle([0.55], math.pi, 0.05, 0.0, (0.05, 0.0))
 
         check_obstacle([0.39], 0.0, 0.05, 0.0, (0.0, 0.0), stop)
@@ -222,10 +224,10 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         node.create_subscription(TwistStamped, "cmd_vel_nav", upstream.append, 10)
         node.create_subscription(TwistStamped, "cmd_vel_smoothed", smoothed.append, 10)
 
-        def pump(angle, until, timeout=5.0):
+        def pump(angle, until, timeout=5.0, *, distance=0.39):
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
-                header = publish_obstacle([0.39], angle)
+                header = publish_obstacle([distance], angle)
                 odom = Odometry(child_frame_id="base_link")
                 odom.header.stamp = header.stamp
                 odom.header.frame_id = "odom"
@@ -263,6 +265,9 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         front = start_backup(0.0)
         pump(0.0, lambda: smoothed and smoothed[-1].twist.linear.x < 0
              and commands and commands[-1].twist.linear.x < 0)
+        pump(math.pi, lambda: smoothed and math.isclose(smoothed[-1].twist.linear.x, -0.025, abs_tol=1e-6)
+             and commands and math.isclose(commands[-1].twist.linear.x, -0.020, abs_tol=1e-6)
+             and states and states[-1].polygon_name == reverse_slow, distance=0.55)
         stopped = front.cancel_goal_async()
         result = front.get_result_async()
         pump(0.0, lambda: stopped.done() and result.done() and upstream and upstream[-1].twist.linear.x == 0.0

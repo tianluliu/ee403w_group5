@@ -242,6 +242,7 @@ collision_monitor:
     polygons:
     - VelocityPolygonHardStop
     - VelocityPolygonSlow
+    - VelocityPolygonSlowReverse
     - FootprintApproach
     # First inclusive match wins. Put rotation first at the shared deadband edge.
     VelocityPolygonHardStop:
@@ -289,6 +290,10 @@ collision_monitor:
         linear_max: 1.0
         theta_min: -3.2
         theta_max: 3.2
+    # Jazzy keeps the last shape when no velocity range matches and rejects
+    # empty point lists. Four coincident vertices form a zero-area inactive
+    # shape. Both slowdown policies always select a shape, including on
+    # direction changes. Rotation wins at the shared deadband edge.
     VelocityPolygonSlow:
       type: velocity_polygon
       action_type: slowdown
@@ -318,7 +323,7 @@ collision_monitor:
         theta_min: -0.4
         theta_max: 0.4
       backward:
-        points: "[[0.24, 0.50], [0.24, -0.50], [-0.65, -0.50], [-0.65, 0.50]]"
+        points: "[[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]"
         linear_min: -0.04
         linear_max: -0.0005
         theta_min: -0.4
@@ -331,6 +336,40 @@ collision_monitor:
         theta_max: 0.001
       fallback:
         points: "[[0.65, 0.65], [0.65, -0.65], [-0.65, -0.65], [-0.65, 0.65]]"
+        linear_min: -1.0
+        linear_max: 1.0
+        theta_min: -3.2
+        theta_max: 3.2
+    VelocityPolygonSlowReverse:
+      type: velocity_polygon
+      action_type: slowdown
+      slowdown_ratio: 0.80
+      min_points: 1
+      visualize: true
+      polygon_pub_topic: physical_reverse_slow_zone
+      enabled: true
+      holonomic: false
+      velocity_polygons: [rotate_left, rotate_right, backward, fallback]
+      rotate_left:
+        points: "[[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]"
+        linear_min: -0.0005
+        linear_max: 0.0005
+        theta_min: 0.001
+        theta_max: 0.4
+      rotate_right:
+        points: "[[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]"
+        linear_min: -0.0005
+        linear_max: 0.0005
+        theta_min: -0.4
+        theta_max: -0.001
+      backward:
+        points: "[[0.24, 0.50], [0.24, -0.50], [-0.65, -0.50], [-0.65, 0.50]]"
+        linear_min: -0.04
+        linear_max: -0.0005
+        theta_min: -0.4
+        theta_max: 0.4
+      fallback:
+        points: "[[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]"
         linear_min: -1.0
         linear_max: 1.0
         theta_min: -3.2

@@ -296,10 +296,14 @@ invalid-source stops, and eventually a latched fault on a single missed
 ENC reply. The new serial policy stops on the first quiet timeout, waits
 for fresh feedback and velocity, and latches on a second miss or failed
 safety checks. ENC timing diagnostics can distinguish slow transactions
-from long intervals between poll callbacks. The reverse-duty and TF
-cause investigation needs the recorded bag and corresponding launch
-log. The existing recovery speed, slowdown ratios, behavior tree order
-and TF configuration remain in use.
+from long intervals between poll callbacks. The run bag confirmed that both retreats requested −0.025 m/s and
+received a continuous −0.005 m/s after the ramp, with the Uno reporting
+−20‰ per motor and only two right-wheel counts per attempt. The later
+TF/source stops occurred outside both retreats. The physical reverse
+SlowZone now passes 80% of the requested speed in the existing reverse
+envelope, initially targeting −0.020 m/s (about 80‰). This trial value
+still requires loaded drivetrain validation. The forward ratio, HardStop,
+recovery request, behavior tree order and TF configuration carry over.
 
 ## Demo-only work
 

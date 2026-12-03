@@ -49,10 +49,10 @@ class PhysicalNavConfigTests(unittest.TestCase):
 
     def test_physical_velocity_polygons_cover_the_padded_footprint_in_each_direction(self):
         collision = self.sections(self.physical)["collision_monitor"]
-        zones = dict(re.findall(r"(?ms)^    (VelocityPolygonHardStop|VelocityPolygonSlow|FootprintApproach):"
+        zones = dict(re.findall(r"(?ms)^    (VelocityPolygonHardStop|VelocityPolygonSlow|VelocityPolygonSlowReverse|FootprintApproach):"
                                 r"\n(.*?)(?=^    \S|\Z)", collision))
         self.assertIn("polygons:\n    - VelocityPolygonHardStop\n    - VelocityPolygonSlow\n"
-                      "    - FootprintApproach", collision)
+                      "    - VelocityPolygonSlowReverse\n    - FootprintApproach", collision)
         self.assertNotIn("max_points", self.physical)
         body = tomllib.loads((REPO_ROOT / "config/robot.toml").read_text())["body"]
         front = max(x for x, _ in body["footprint"]) + body["footprint_padding_m"]
@@ -70,7 +70,7 @@ class PhysicalNavConfigTests(unittest.TestCase):
                        (0.45, -0.24, 0.40), (0.24, -0.45, 0.40),
                        (0.35, -0.35, 0.35), (0.45, -0.45, 0.45)]
         slow_shapes = [(0.55, -0.55, 0.55), (0.55, -0.55, 0.55),
-                       (0.65, -0.24, 0.50), (0.24, -0.65, 0.50),
+                       (0.65, -0.24, 0.50), (0.0, 0.0, 0.0),
                        (0.45, -0.45, 0.45), (0.65, -0.65, 0.65)]
         for zone_name, action, topic, shapes in (
             ("VelocityPolygonHardStop", "stop", "physical_hard_stop", stop_shapes),
@@ -89,14 +89,15 @@ class PhysicalNavConfigTests(unittest.TestCase):
                     points = json.loads(re.search(r'^        points: "(.*)"$', block, re.M)[1])
                     self.assertEqual(points,
                                      [[x_max, side], [x_max, -side], [x_min, -side], [x_min, side]])
-                    self.assertGreaterEqual(x_max, front)
-                    self.assertLessEqual(x_min, rear)
-                    if name in ("forward", "backward", "rotate_left", "rotate_right"):
-                        pad = body["footprint_padding_m"]
-                        padded_corner_radius = max(
-                            ((abs(x) + pad) ** 2 + (abs(y) + pad) ** 2) ** 0.5
-                            for x, y in body["footprint"])
-                        self.assertGreater(side, padded_corner_radius)
+                    if side:
+                        self.assertGreaterEqual(x_max, front)
+                        self.assertLessEqual(x_min, rear)
+                        if name in ("forward", "backward", "rotate_left", "rotate_right"):
+                            pad = body["footprint_padding_m"]
+                            padded_corner_radius = max(
+                                ((abs(x) + pad) ** 2 + (abs(y) + pad) ** 2) ** 0.5
+                                for x, y in body["footprint"])
+                            self.assertGreater(side, padded_corner_radius)
                     limits.append(tuple(float(re.search(rf"^        {key}: (\S+)$", block, re.M)[1])
                                         for key in ("linear_min", "linear_max", "theta_min", "theta_max")))
             self.assertEqual(limits, expected_limits)
@@ -116,6 +117,26 @@ class PhysicalNavConfigTests(unittest.TestCase):
                     self.assertIn(select(v / 1000, w / 100), order[:-1])
 
         self.assertIn("slowdown_ratio: 0.20", zones["VelocityPolygonSlow"])
+        reverse_zone = zones["VelocityPolygonSlowReverse"]
+        for value in ("type: velocity_polygon", "action_type: slowdown", "slowdown_ratio: 0.80",
+                      "min_points: 1", "polygon_pub_topic: physical_reverse_slow_zone",
+                      "velocity_polygons: [rotate_left, rotate_right, backward, fallback]"):
+            self.assertIn(value, reverse_zone)
+        reverse_subzones = dict(re.findall(r"(?ms)^      (\w+):\n(.*?)(?=^      \S|\Z)", reverse_zone))
+        reverse_limits = []
+        for name in ("rotate_left", "rotate_right", "backward", "fallback"):
+            block = reverse_subzones[name]
+            points = json.loads(re.search(r'^        points: "(.*)"$', block, re.M)[1])
+            expected = [[0.24, 0.50], [0.24, -0.50], [-0.65, -0.50], [-0.65, 0.50]]
+            self.assertEqual(points, expected if name == "backward" else [[0.0, 0.0]] * 4)
+            reverse_limits.append(tuple(float(re.search(rf"^        {key}: (\S+)$", block, re.M)[1])
+                                        for key in ("linear_min", "linear_max", "theta_min", "theta_max")))
+        self.assertEqual(reverse_limits, [expected_limits[order.index(name)] for name in
+                                         ("rotate_left", "rotate_right", "backward", "fallback")])
+        self.assertAlmostEqual(0.05 * float(re.search(r"slowdown_ratio: (\S+)",
+                                                     zones["VelocityPolygonSlow"])[1]), 0.01)
+        self.assertAlmostEqual(-0.025 * float(re.search(r"slowdown_ratio: (\S+)",
+                                                       reverse_zone)[1]), -0.02)
         for value in ("action_type: approach", "time_before_collision: 2.0",
                       "simulation_time_step: 0.05", "min_points: 3", "enabled: true",
                       "footprint_topic: /local_costmap/published_footprint"):

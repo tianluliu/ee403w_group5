@@ -330,3 +330,9 @@ diagnostics. The base remains the sole owner of the lease, motor session
 and Uno serial connection. The tree requests 0.15 m, 0.025 m/s and 15 s.
 The endpoint rejects requests exceeding 0.20 m, 0.03 m/s or 15 s.
 Normal and simulated navigation use the stock recovery endpoint.
+
+The physical monitor uses `VelocityPolygonSlowReverse` with a 0.80
+multiplier in the existing reverse envelope. Its outline is published
+on `/physical_reverse_slow_zone`. `VelocityPolygonSlow` and
+`/physical_slow_zone` retain the 0.20 policy for the other direction
+ranges. `VelocityPolygonHardStop` still takes priority.

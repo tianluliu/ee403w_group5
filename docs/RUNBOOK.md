@@ -903,11 +903,13 @@ The Pi write-timeout, collision monitor and controller settings carry over.
 ### Verify physical collision envelopes before powered autonomy
 
 The physical profile checks `VelocityPolygonHardStop`,
-`VelocityPolygonSlow`, and `FootprintApproach` in that order. Stop
-zeroes all velocity at one valid return. The slowdown factor is 0.20,
-also with a one-return threshold. The zone shapes now follow the incoming
-command, including when the rover is stationary and requesting escape.
-Both use the first inclusive match in the table. Distances are in
+`VelocityPolygonSlow`, `VelocityPolygonSlowReverse`, and
+`FootprintApproach` in that order. HardStop zeroes all velocity at one
+valid return. Slowdown also uses one return. It passes 20% in forward,
+rotation, stopped and fallback ranges, and 80% in the reverse range.
+The zones follow the incoming command, including when the rover is
+stationary and requesting escape. They use the first inclusive match
+in the table. Distances are in
 metres relative to `base_link`. Command ranges are in m/s and rad/s.
 
 | First match | Linear x | Angular z | HardStop x, y | SlowZone x, y |
@@ -978,7 +980,8 @@ ros2 topic info /cmd_vel --verbose
 Connect Foxglove to `ws://<PI-IP>:8765`. In a top-down 3D panel, set the
 fixed frame to `map` once the SLAM map exists. Enable `/scan`,
 `/local_costmap/costmap`, `/local_costmap/published_footprint`,
-`/physical_hard_stop`, `/physical_slow_zone`, and the `base_link` TF axes.
+`/physical_hard_stop`, `/physical_slow_zone`, `/physical_reverse_slow_zone`,
+and the `base_link` TF axes.
 The zones are `PolygonStamped` topics and their shapes switch with the
 input command. Jazzy can skip updating the lower-priority SlowZone while
 the HardStop is active. Inspect it separately from a clear position.
@@ -1044,7 +1047,7 @@ run_dir="$HOME/rover-runs/collision-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$run_dir"
 ros2 bag record -o "$run_dir/bag" --topics \
   /collision_monitor_state /cmd_vel_smoothed /cmd_vel /scan /odom \
-  /physical_hard_stop /physical_slow_zone
+  /physical_hard_stop /physical_slow_zone /physical_reverse_slow_zone
 ```
 
 Check the run for intermittent single returns in the selected polygon
@@ -1066,8 +1069,9 @@ integration suite from the sourced workspace before a powered rerun.
 
 The Collision Monitor test uses the real Jazzy smoother and monitor for
 the recovery action. It expects a forward stop on a 0.39 m front return,
-negative smoothed and final velocity when backing away, and zero final
-velocity with a 0.39 m rear return. It also exercises stale scan stopping
+negative smoothed and final velocity when backing away, −0.020 m/s
+final velocity from a −0.025 m/s request at a 0.55 m rear return, and
+zero final velocity with a 0.39 m rear return. It also exercises stale scan and missing TF stopping
 and the recovery's cancel and no-progress results. It uses synthetic
 odometry and has no motor node.
 
@@ -1083,7 +1087,8 @@ mkdir -p "$run_dir"
 printf '%s\n' "$run_dir"
 ros2 bag record -o "$run_dir/bag" --topics \
   /cmd_vel_nav /cmd_vel_smoothed /cmd_vel /collision_monitor_state \
-  /scan /odom /physical_hard_stop /physical_slow_zone /physical/encoders \
+  /scan /odom /physical_hard_stop /physical_slow_zone /physical_reverse_slow_zone \
+  /physical/encoders \
   /physical/base_fault /tf /tf_static
 ```
 
@@ -1102,7 +1107,17 @@ Let the accepted navigation goal approach the obstacle. Expect SlowZone
 then HardStop while forward velocity is requested. When Nav2 reaches
 BackUp, look for `Physical BackUp started through cmd_vel_nav`. Compare
 negative commands on `/cmd_vel_nav`, `/cmd_vel_smoothed` and `/cmd_vel`
-with measured reverse displacement in `/odom`. The recovery sends zero
+with measured reverse displacement in `/odom`. An unobstructed retreat
+should approach −0.025 m/s after the ramp. To exercise the rear slowdown
+on a separate controlled trial, place a stationary target in the C1
+plane approximately 0.63 m behind the rover at the expected retreat
+start. Keep the rear HardStop envelope clear before motion. Expect
+`VelocityPolygonSlowReverse` and approximately −0.020 m/s final velocity
+while only that slowdown is active. Check duty in `/physical/encoders`
+and confirm both wheels move. This is an actuation trial at about 80‰,
+with the loaded breakaway threshold still unmeasured. Depending on the
+starting clearance, HardStop may gate the command before 0.15 m.
+The recovery sends zero
 upstream at 0.15 m of measured retreat, at timeout, or on cancellation,
 authorization loss, fault or invalid odometry. If the rear zone blocks
 reverse, the final command stays zero and the recovery aborts after
