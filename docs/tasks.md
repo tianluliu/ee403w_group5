@@ -87,10 +87,13 @@ After baseline metrics exist:
 
 - [x] Ubuntu 24.04 ARM64 + ROS 2 Jazzy available on Pi
 - [x] RPLIDAR C1 can publish live scans
-- [ ] create measured `base_link -> laser` transform
+- [ ] verify the published provisional `base_link -> laser` and physical forward alignment
 - [x] implement the physical `odom -> base_link` publisher
-- [ ] validate calibrated odometry and sole TF ownership
-- [ ] run SLAM with real LiDAR + physical odometry
+- [x] verify initial encoder calibration, positive forward odometry, and `odom -> base_link` on the Pi
+- [ ] verify positive yaw on a hand-pushed counterclockwise turn
+- [ ] refine radius with a measured straight roll and track width with a measured full turn
+- [ ] verify sole TF ownership in the full physical SLAM graph
+- [ ] record the first hand-pushed SLAM run and check return-pass map alignment
 - [ ] tune physical Nav2 footprint, limits, costmaps, and controller
 - [x] wire physical collision monitor as the final velocity publisher
 - [ ] validate collision monitoring on the rover

@@ -406,27 +406,120 @@ motor power disconnect. The independent Uno TTL and link watchdog provide
 the firmware backstop. Stop the launcher before running any direct serial
 tool so the Uno has a single owner.
 
-### Physical SLAM, navigation and frontier preview
+### First hand-pushed physical SLAM
 
-For the first map, leave motor power off and manually roll the rover.
-Stop the previous launch before moving to each stage.
+With the rover stationary, press Ctrl-C in the calibrated hardware launch
+terminal and wait for it to exit so it releases both USB devices. Keep
+motor power disconnected. Use the Pi terminal setup above in each terminal.
+Keep each trial in a separate directory outside the repository. The
+following example uses `run-01`.
 
 ```bash
-ros2 launch robot_bringup physical_slam.launch.py enable_motion:=false
+run_dir="$HOME/rover-runs/physical-slam/run-01"
+mkdir -p "$run_dir/ros-logs"
+git rev-parse HEAD > "$run_dir/commit.txt"
+ROS_LOG_DIR="$run_dir/ros-logs" ros2 launch robot_bringup physical_slam.launch.py enable_motion:=false \
+  2>&1 | tee "$run_dir/launch.log"
 ```
 
+Check the live graph and start recording before moving. Run inspection
+commands individually. `tf2_echo` and `topic hz` run until Ctrl-C.
+
 ```bash
-ros2 topic echo /map --once --qos-durability transient_local
+ros2 node list
+ros2 param get /physical_base enable_motion
+ros2 param get /slam_toolbox restamp_tf
+ros2 topic hz /scan
+ros2 topic hz /odom
+ros2 topic echo /map --once --field header --qos-durability transient_local
 ros2 run tf2_ros tf2_echo map odom
+ros2 run tf2_ros tf2_echo odom base_link
+ros2 run tf2_ros tf2_echo base_link laser
+ros2 run tf2_ros tf2_echo map laser
 ros2 run tf2_tools view_frames
-ros2 launch foxglove_bridge foxglove_bridge_launch.xml
+ros2 topic info /tf --verbose
+ros2 topic info /tf_static --verbose
 ```
 
-Connect Foxglove to the Pi on port 8765, set fixed frame `map`, and add
-`/map`, `/scan`, and TF. Verify straight walls, minimal ghosting and
-reasonable pose changes. SLAM Toolbox owns `map -> odom` and uses the
-separate physical settings with `restamp_tf: false`. Record any scan or
-transform timing issue before tuning.
+Expect `sllidar_node` on `/scan`, `physical_base` on `/odom` and
+`odom -> base_link`, `physical_laser_mount` on `base_link -> laser`, and
+`slam_toolbox` on `/map` and `map -> odom`. Two dynamic publishers on
+`/tf` are expected because they own different edges. Check topic endpoints
+and frame pairs together. A simulator, Nav2 server, or explorer in the node
+list indicates another launch is running in the same ROS domain.
+
+In a separate terminal, record the sensor stream, both TF topics, map,
+and diagnostics. Explicit transient-local subscriptions capture the
+latched static transform and map when the recorder joins after startup.
+
+```bash
+run_dir="$HOME/rover-runs/physical-slam/run-01"
+ros2 param dump /slam_toolbox > "$run_dir/slam-params.yaml"
+cat > "$run_dir/record-qos.yaml" <<'EOF_QOS'
+/scan:
+  reliability: best_effort
+  durability: volatile
+/tf_static:
+  reliability: reliable
+  durability: transient_local
+/map:
+  reliability: reliable
+  durability: transient_local
+EOF_QOS
+ros2 bag record -o "$run_dir/bag" --qos-profile-overrides-path "$run_dir/record-qos.yaml" \
+  --topics /scan /odom /tf /tf_static /map /physical/encoders /diagnostics /rosout
+```
+
+Launch Foxglove in another terminal.
+
+```bash
+ros2 launch foxglove_bridge foxglove_bridge_launch.xml
+hostname -I
+```
+
+Connect to `ws://<PI-IP>:8765`. Add a 3D panel in 2D/top-down mode with
+fixed and display frames both set to `map`. Enable `/map`, `/scan`,
+`/odom`, and transform axes for `odom`, `base_link`, and `laser`.
+A second 3D panel fixed to `odom` with `/scan` and `/odom` helps isolate
+local drift. Use a Raw Messages panel on `/physical/encoders` and
+`/diagnostics`, and a Plot panel for `/odom.pose.pose.position.x` and
+`/odom.pose.pose.position.y`. [Foxglove 3D panel documentation](https://docs.foxglove.dev/docs/visualization/panels/3d)
+
+Start at a tape mark with a known heading and two visible walls. Hold still
+until the first map arrives. Push slowly and straight along a measured wall,
+pause, make a gentle turn, then complete a short loop back to the start and
+original heading. Keep both drive wheels on the floor and avoid sideways
+dragging. Note the wall distance, start heading, and times of turns and pauses
+in `notes.txt` in the run directory.
+
+- **Map artifacts.** Look for persistent doubled walls, bent straight walls,
+  or a large pose jump on the return pass. Compare the current scan against
+  the existing wall outline while stationary.
+- **TF or timing.** Repeated missing transforms, extrapolation, frozen or
+  disappearing scans, or stopped TF timestamps merit checking all three
+  edges and the launch log. If the scan appears in `odom` while it disappears
+  in `map`, inspect `map -> odom` and scan stamps.
+- **Odometry.** Compare the tape-marked distance and angle against the
+  `odom` pose independently of SLAM. Systematic scale error on a straight leg
+  points to effective wheel radius. Repeatable yaw-scale error points to
+  effective track width. Check for slip before adjusting either.
+- **LiDAR alignment.** With the rover stationary and facing a known flat wall,
+  view the scan in `base_link` and check that a target placed directly ahead
+  appears along +x. A repeatable offset at different poses warrants checking
+  the mount transform and physical alignment.
+
+At the finish, keep the rover still for a few seconds. Ctrl-C the recorder
+first and wait for it to close, then stop the launch and Foxglove with Ctrl-C.
+Verify that the bag contains scans, odometry, both TF topics, and map messages.
+
+```bash
+ros2 bag info "$HOME/rover-runs/physical-slam/run-01/bag"
+```
+
+Retain the entire bag directory with the launch log, ROS logs, parameters,
+and notes. Keep `restamp_tf: false` for this baseline.
+
+### Physical navigation and frontier preview
 
 Once manual SLAM is verified and the polygon measured, start Nav2 in
 motor-disabled mode and inspect the collision monitor and both costmaps.

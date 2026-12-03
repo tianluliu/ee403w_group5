@@ -21,8 +21,13 @@ The team reports successful USB-only watchdog testing and powered bench tests
 with each motor individually and both motors turning in opposite directions
 on firmware from `1711091`. The physical integration branch adds firmware
 `uno-1.1` with atomic encoder snapshots, exclusive USB serial, encoder
-odometry, and physical launch stages. Motor enable remains false. The team has verified raw encoder counts on
-`uno-1.1`. Calibrated ROS odometry and SLAM validation are pending.
+odometry, and physical launch stages. The team verified the initial
+motor-disabled physical bringup on the Pi. Uno `uno-1.1` reported capability
+`03`, and the real C1 published Standard-mode scans around 10 Hz.
+`/physical/encoders`, `/odom`, and `odom -> base_link` published correctly.
+A hand-pushed forward roll produced positive odometry x and confirmed both
+encoder signs. Serial diagnostics showed zero timeouts, bad frames, or NAKs,
+and no MCU fault. `enable_motion` and motor enable were both false.
 
 ## Exercised on Raspberry Pi
 
@@ -46,12 +51,12 @@ odometry, and physical launch stages. Motor enable remains false. The team has v
 
 ## Not yet verified on the final physical robot
 
-- Pi-to-Arduino communication through the new ROS node and encoder-capable firmware.
 - The end-to-end ROS command path through the MDD10A.
 - Motor direction/duty calibration.
 - Final chassis dimensions and footprint.
 - Final LiDAR mounting transform.
-- Physical odometry source.
+- Positive odometry yaw on a physical counterclockwise turn, measured straight-line scale, and effective track width.
+- First hand-pushed physical SLAM map and return-pass alignment.
 - Full physical `map -> odom -> base_link -> laser` chain.
 - Full autonomous hardware run.
 - Formal 90% coverage acceptance test.
@@ -137,7 +142,7 @@ Then tune exploration and compare against the baseline.
 
 ## Physical integration priority
 
-1. Run motor-disabled calibrated hardware bringup and check hand-rolled odometry and both TF edges.
+1. Verify positive yaw on a manual counterclockwise turn and check the provisional static LiDAR transform.
 2. Validate physical SLAM while manually pushing the rover.
 3. Measure the outer footprint, including tire-to-tire width, and verify motor polarity and drive calibration before powered testing.
 4. Validate Nav2 and collision monitoring before progressing beyond frontier preview.
@@ -254,5 +259,5 @@ SLAM and Nav2 YAML parsed and passed configuration checks. `git diff --check`
 passed.
 
 See the [runbook](RUNBOOK.md#physical-robot-bringup-on-the-pi) for the raw probe,
-reflash, measurement and acceptance steps. Both ROS launch and powered motion
-on this integration branch require Pi validation.
+reflash, measurement and acceptance steps. The team verified motor-disabled hardware bringup on the Pi. Physical SLAM
+and the powered ROS path require their own validation.
