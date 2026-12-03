@@ -210,7 +210,13 @@ watchdog disarm inhibits motion until the operator calls
 `/physical_base/prepare_motion` in a motion-enabled launch.
 
 The physical `/cmd_vel` uses fresh, base-relative `TwistStamped` messages.
-Only the motion preparation service authorizes a new physical session.
+Only an explicit preparation request authorizes a new physical session.
+The operator uses `/physical_base/prepare_motion`. Powered frontier exploration
+uses `/physical_base/prepare_autonomous_motion` after each validated path and
+before `NavigateToPose`. The autonomous service cannot clear the hold from an
+operator STOP or an observed watchdog disarm. The explorer publishes completion
+only after `/physical_base/stop` confirms DISARM. The powered launch shuts down
+the physical base if the explorer process exits.
 An idle zero preserves existing preparation. Zero or stale input during
 active motion ends the session and requires another preparation. The
 `/physical_base/stop` Trigger service clears pending commands, sends STOP

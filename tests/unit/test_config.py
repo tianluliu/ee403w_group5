@@ -41,8 +41,6 @@ class RepoConfigFileTests(unittest.TestCase):
 
     def test_real_config_has_no_invented_physical_values(self):
         c = load_config(REAL)
-        self.assertIsNone(c.drivetrain.left_motor_sign)
-        self.assertIsNone(c.drivetrain.right_motor_sign)
         for name in ("footprint_radius_m", "length_m", "width_m"):
             self.assertIsNone(getattr(c.body, name), name)
         self.assertIsNone(c.power.battery_capacity_ah)
@@ -60,6 +58,7 @@ class RepoConfigFileTests(unittest.TestCase):
     def test_real_config_has_controlled_navigation_parameters(self):
         c = load_config(REAL)
         self.assertEqual(c.drivetrain.output_free_speed_rpm, 76)
+        self.assertEqual((c.drivetrain.left_motor_sign, c.drivetrain.right_motor_sign), (1, 1))
         self.assertEqual(c.body.footprint, ((0.2, 0.2), (0.2, -0.2), (-0.2, -0.2), (-0.2, 0.2)))
         self.assertEqual(c.body.footprint_padding_m, 0.02)
         self.assertEqual((c.limits.max_linear_mps, c.limits.max_angular_rps), (0.08, 0.4))
@@ -103,8 +102,10 @@ class IncompleteConfigReportingTests(unittest.TestCase):
         self.assertFalse(self.real.missing("sim"))
 
     def test_error_message_lists_the_missing_keys(self):
+        partial = dataclasses.replace(
+            self.real, drivetrain=dataclasses.replace(self.real.drivetrain, left_motor_sign=None))
         with self.assertRaises(IncompleteHardwareConfig) as ctx:
-            self.real.require_complete("physical_drive")
+            partial.require_complete("physical_drive")
         self.assertIn("drivetrain.left_motor_sign", str(ctx.exception))
 
     def test_open_loop_speed_refuses_to_guess(self):

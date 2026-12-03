@@ -59,6 +59,8 @@ class PhysicalBase(Node):
             self._tf = TransformBroadcaster(self)
         if self._motion:
             self._prepare_service = self.create_service(Trigger, "~/prepare_motion", self._prepare)
+            self._autonomous_prepare_service = self.create_service(
+                Trigger, "~/prepare_autonomous_motion", self._prepare_autonomous)
             self._subscriber = self.create_subscription(TwistStamped, "/cmd_vel", self._on_command, 1)
 
         transport = SerialTransport(cfg.serial.arduino_port, baud=cfg.serial.arduino_baud)
@@ -120,6 +122,14 @@ class PhysicalBase(Node):
         response.message = ("DISARM acknowledged; ready for a fresh motion command" if response.success else
                             "physical base inhibited or DISARM unconfirmed")
         return response
+
+    def _prepare_autonomous(self, request, response):
+        # An autonomous request cannot clear an operator stop or watchdog hold.
+        if self._operator_hold:
+            response.success = False
+            response.message = "physical base is held; autonomous preparation refused"
+            return response
+        return self._prepare(request, response)
 
     def _poll(self):
         if self._fault:

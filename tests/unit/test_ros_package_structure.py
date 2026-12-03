@@ -613,5 +613,80 @@ class SafetyBoundaryTests(unittest.TestCase):
         )
 
 
+class PhysicalExploreLaunchTests(unittest.TestCase):
+    def launch(self, args, config):
+        import math
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        filename = WS_SRC / "robot_bringup/launch/physical_explore.launch.py"
+        tree = ast.parse(filename.read_text())
+        tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+        namespace = {
+            "math": math,
+            "LaunchConfiguration": lambda name: SimpleNamespace(perform=lambda _: args[name]),
+            "physical_config": Mock(side_effect=lambda _, motion: (
+                self.validate_motion(config, motion), config)),
+            "include": Mock(),
+            "Node": Mock(),
+            "RegisterEventHandler": Mock(),
+            "OnProcessExit": Mock(),
+            "EmitEvent": Mock(),
+            "Shutdown": Mock(),
+        }
+        exec(compile(tree, str(filename), "exec"), namespace)
+        return namespace
+
+    @staticmethod
+    def validate_motion(config, motion):
+        if motion and not config.safety.motors_enabled:
+            raise ValueError("enable_motion requires safety.motors_enabled")
+        return "robot.toml"
+
+    def test_preview_keeps_motors_off_and_omits_physical_services(self):
+        from lidar_robot.config import load_config
+
+        config = load_config(REPO_ROOT / "config/robot.toml")
+        env = self.launch(dict(enable_motion="false", autonomous="false", manual_slam_validated="false"),
+                          config)
+        env["_exploration_actions"](None)
+        env["include"].assert_called_once_with("robot_bringup", "physical_nav.launch.py",
+                                               config_path="robot.toml", enable_motion="false",
+                                               manual_slam_validated="false")
+        params = env["Node"].call_args.kwargs["parameters"][0]
+        self.assertFalse(params["autonomous"])
+        self.assertNotIn("prepare_motion_service", params)
+        self.assertNotIn("stop_motion_service", params)
+
+    def test_powered_exploration_requires_all_opt_ins_and_routes_through_nav(self):
+        from dataclasses import replace
+        from lidar_robot.config import load_config
+
+        config = load_config(REPO_ROOT / "config/robot.toml")
+        enabled = replace(config, safety=replace(config.safety, motors_enabled=True))
+        args = dict(enable_motion="true", autonomous="true", manual_slam_validated="true")
+        for key in args:
+            with self.subTest(key=key):
+                env = self.launch({**args, key: "false"}, enabled)
+                with self.assertRaisesRegex(ValueError, "powered exploration requires"):
+                    env["_exploration_actions"](None)
+                env["Node"].assert_not_called()
+        env = self.launch(args, config)
+        with self.assertRaisesRegex(ValueError, "motors_enabled"):
+            env["_exploration_actions"](None)
+
+        env = self.launch(args, enabled)
+        env["_exploration_actions"](None)
+        env["include"].assert_called_once_with("robot_bringup", "physical_nav.launch.py",
+                                               config_path="robot.toml", enable_motion="true",
+                                               manual_slam_validated="true")
+        params = env["Node"].call_args.kwargs["parameters"][0]
+        self.assertTrue(params["autonomous"])
+        self.assertEqual(params["prepare_motion_service"], "/physical_base/prepare_autonomous_motion")
+        self.assertEqual(params["stop_motion_service"], "/physical_base/stop")
+        self.assertAlmostEqual(params["clearance_m"], 0.302842712)
+        env["OnProcessExit"].assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

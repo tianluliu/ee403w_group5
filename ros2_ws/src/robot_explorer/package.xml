@@ -28,4 +28,5 @@
   <depend>nav2_msgs</depend>
   <depend>action_msgs</depend>
   <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
 </package>

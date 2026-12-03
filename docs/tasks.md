@@ -95,12 +95,13 @@ After baseline metrics exist:
 - [ ] verify sole TF ownership in the full physical SLAM graph
 - [x] provisionally validate hand-pushed physical SLAM on the Pi
 - [ ] record quantified return-pass map alignment
-- [ ] verify both raw motor polarities on the stand
+- [x] verify both raw motor polarities on the stand (+1/+1)
 - [ ] validate controlled powered straight goal, obstacle avoidance, and STOP with live SLAM
 - [ ] tune physical Nav2 footprint, limits, costmaps, and controller
 - [x] wire physical collision monitor as the final velocity publisher
 - [ ] validate collision monitoring on the rover
-- [ ] run frontier explorer on the real robot
+- [x] wire opt-in physical explorer preparation and confirmation of STOP on completion
+- [ ] run and record first powered frontier exploration on the real robot
 
 ## Formal acceptance
 

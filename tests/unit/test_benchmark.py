@@ -72,7 +72,9 @@ class SupervisorObservationTests(unittest.TestCase):
         path = REPO_ROOT / 'ros2_ws/src/robot_explorer/robot_explorer/explorer_node.py'
         tree = ast.parse(path.read_text())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef))
-        selected = {"_handle_no_usable_frontiers", "_observe", "finish_benchmark", "_set_state", "_evaluate_timed"}
+        selected = {"_handle_no_usable_frontiers", "_observe", "finish_benchmark", "_set_state", "_evaluate_timed", "_publish_completion",
+                    "_on_path_result", "_request_motion", "_poll_motion_request",
+                    "_on_motion_prepared", "_on_completion_stop", "_revoke_prepared_motion"}
         cls.body = [n for n in cls.body if isinstance(n, ast.Assign)
                     or isinstance(n, ast.FunctionDef) and n.name in selected]
         cls.bases = []
@@ -80,10 +82,17 @@ class SupervisorObservationTests(unittest.TestCase):
                             names=[ast.alias(name='annotations')], level=0), cls], type_ignores=[])
         ast.fix_missing_locations(module)
         import math
-        namespace = {"time": time, "math": math, "Bool": SimpleNamespace}
+        namespace = {"time": time, "math": math, "Bool": SimpleNamespace,
+                     "Trigger": SimpleNamespace(Request=SimpleNamespace),
+                     "GoalStatus": SimpleNamespace(STATUS_SUCCEEDED=4),
+                     "result_fields": lambda _: {}}
         exec(compile(module, str(path), 'exec'), namespace)
         node = namespace['ExplorerNode']()
         node._benchmark = None
+        node._stop_client = node._prepare_client = node._motion_request = None
+        node._shutting_down = False
+        node._nav_client = Mock()
+        node._nav_client.server_is_ready.return_value = True
         node._reset_candidate = Mock()
         node._cleanup_suppressed = Mock()
         node.get_logger = Mock(return_value=Mock())
@@ -158,3 +167,83 @@ class SupervisorObservationTests(unittest.TestCase):
         node._observe.assert_called_once_with('evaluator_timing', duration_s=2.,
                                              estimated_lateness_s=1., interval_s=3., state='SEARCHING')
         self.assertEqual(node._evaluate_due, 11.)
+
+
+class PhysicalExplorerServiceTests(unittest.TestCase):
+    node = SupervisorObservationTests.node
+    def validated_path(self, node):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        path_result = Future()
+        path_result.set_result(SimpleNamespace(status=4, result=SimpleNamespace(
+            path=SimpleNamespace(poses=[object()]))))
+        node._on_path_result(path_result)
+
+    def test_each_validated_frontier_waits_for_new_preparation(self):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        node = self.node()
+        node._prepare_client = Mock()
+        node._start_navigation = Mock()
+        for expected in (1, 2):
+            reply = Future()
+            node._prepare_client.call_async.return_value = reply
+            self.validated_path(node)
+            self.assertEqual(node._start_navigation.call_count, expected - 1)
+            reply.set_result(SimpleNamespace(success=True, message="disarmed"))
+            node._poll_motion_request()
+            self.assertEqual(node._start_navigation.call_count, expected)
+        self.assertEqual(node._prepare_client.call_async.call_count, 2)
+
+    def test_preparation_rejection_never_sends_navigation(self):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        node = self.node()
+        node._prepare_client = Mock()
+        node._start_navigation = Mock()
+        node._fail_latched_goal = Mock()
+        reply = Future()
+        node._prepare_client.call_async.return_value = reply
+        self.validated_path(node)
+        reply.set_result(SimpleNamespace(success=False, message="operator hold"))
+        node._poll_motion_request()
+        node._fail_latched_goal.assert_called_once_with("physical motion preparation failed: operator hold")
+        node._start_navigation.assert_not_called()
+
+    def test_completion_waits_for_an_acknowledged_stop(self):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        node = self.node()
+        node._stop_client = Mock()
+        reply = Future()
+        node._stop_client.call_async.return_value = reply
+        for _ in range(5):
+            node._handle_no_usable_frontiers(0, 100)
+        node._stop_client.call_async.assert_called_once()
+        node._complete_pub.publish.assert_not_called()
+        reply.set_result(SimpleNamespace(success=False, message="unconfirmed"))
+        node._poll_motion_request()
+        self.assertEqual(node._state, node.STOPPING)
+        node._complete_pub.publish.assert_not_called()
+
+        reply = Future()
+        node._stop_client.call_async.return_value = reply
+        node._request_motion(node._stop_client, node._on_completion_stop)
+        reply.set_result(SimpleNamespace(success=True, message="disarmed"))
+        node._poll_motion_request()
+        self.assertEqual(node._state, node.COMPLETE)
+        self.assertTrue(node._complete_pub.publish.call_args.args[0].data)
+
+    def test_simulation_path_does_not_request_physical_services(self):
+        from unittest.mock import Mock
+        node = self.node()
+        node._request_motion = Mock()
+        node._start_navigation = Mock()
+        self.validated_path(node)
+        node._start_navigation.assert_called_once()
+        for _ in range(5):
+            node._handle_no_usable_frontiers(0, 100)
+        node._request_motion.assert_not_called()

@@ -27,8 +27,8 @@ link_timeout_ms   = 500      # Arduino disarms if NO valid frame at all within t
 wheel_radius_m = 0.045      # preliminary, both wheel diameters measured at 90 mm
 track_width_m = 0.3488      # measured wheel-center to wheel-center
 output_free_speed_rpm = 76.0  # Pololu #4756 nominal unloaded output speed at 12 V
-# left_motor_sign  = ?  # +/-1: physical forward command
-# right_motor_sign = ?
+left_motor_sign = 1         # verified: positive duty drives forward
+right_motor_sign = 1
 open_loop_derate = 0.7       # [PROPOSED] fraction of free speed achievable under load; calibrate in Phase 2
 
 [encoders]

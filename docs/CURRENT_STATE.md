@@ -143,8 +143,8 @@ Then tune exploration and compare against the baseline.
 ## Physical integration priority
 
 1. Verify positive yaw on a manual counterclockwise turn and check the provisional static LiDAR transform.
-2. Verify each raw motor polarity with both wheels raised and check the temporary envelope.
-3. Validate controlled powered Nav2, collision monitoring, and STOP before enabling exploration.
+2. Check the temporary footprint against the rover and verify the powered launch and STOP path.
+3. Record the first powered autonomous mapping trial, including collision handling and final DISARM.
 4. Refine drive calibration and measure the final outer footprint.
 
 Initial calibration uses a 0.045 m wheel radius, 0.3488 m wheel-center
@@ -157,8 +157,11 @@ rolling, and odometry published at about 30.3 Hz. The team reported no
 obvious TF or SLAM failure and clean Uno diagnostics. The controlled Nav2
 configuration now has a temporary 0.40 m square footprint with 0.02 m
 padding, the Pololu #4756 nominal 76 RPM, and 0.08 m/s and 0.4 rad/s host
-limits. Both raw motor signs still require a wheels-up check. Powered
-Nav2 and obstacle avoidance remain unverified.
+limits. The team has confirmed that positive duty drives each wheel forward,
+so the tracked motor signs are +1/+1. The powered exploration launch
+requires explicit opt-in and prepares each validated Nav2 goal. Completion
+waits for an acknowledged STOP/DISARM. Powered mapping and obstacle
+avoidance on the floor remain unverified.
 
 ## Demo-only work
 

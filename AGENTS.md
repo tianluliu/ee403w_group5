@@ -70,8 +70,9 @@ At the documented software baseline, `./scripts/test.sh` passed 334 unit tests o
 - Production launches require measured geometry and transform. The raw probe
   publishes data without creating odometry or TF.
 - Only the physical base node owns the Uno port in ROS. Collision monitoring
-  owns the final physical navigation `/cmd_vel`. Keep the exploration launch
-  in preview until physical Nav2 validation is complete.
+  owns the final physical navigation `/cmd_vel`. Physical exploration defaults to preview. Powered exploration requires
+  an explicitly enabled local config, a physical SLAM validation opt-in,
+  and per-goal physical preparation through the base service.
 
 Never claim physical validation from simulation.
 

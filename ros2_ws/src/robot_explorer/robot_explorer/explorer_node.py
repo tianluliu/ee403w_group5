@@ -20,6 +20,7 @@ import time
 
 import rclpy
 from rclpy.action import ActionClient
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy,
@@ -36,6 +37,7 @@ from rcl_interfaces.msg import Log
 from .tf_diagnostics import pose_fields, result_fields, stamp_ns, tf_snapshot
 from lidar_robot.benchmark import BenchmarkLog
 from std_msgs.msg import Bool
+from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -63,6 +65,7 @@ class ExplorerNode(Node):
     VALIDATING = "VALIDATING"
     NAVIGATING = "NAVIGATING"
     SETTLING = "SETTLING"
+    STOPPING = "STOPPING"
     COMPLETE = "COMPLETE"
 
     def __init__(self) -> None:
@@ -100,6 +103,17 @@ class ExplorerNode(Node):
         self._autonomous = bool(
             self.get_parameter("autonomous").value
         )
+
+        prepare_service = self.declare_parameter("prepare_motion_service", "").value
+        stop_service = self.declare_parameter("stop_motion_service", "").value
+        if (prepare_service or stop_service) and not (self._autonomous and prepare_service and stop_service):
+            raise ValueError("configure both motion services for autonomous mode")
+        self._prepare_client = self.create_client(Trigger, prepare_service) if prepare_service else None
+        self._stop_client = self.create_client(Trigger, stop_service) if stop_service else None
+        self._motion_request = None
+        self._shutting_down = False
+        if self._prepare_client is not None:
+            self._motion_timer = self.create_timer(0.05, self._poll_motion_request)
 
         self._clearance_m = float(
             self.get_parameter("clearance_m").value
@@ -466,6 +480,13 @@ class ExplorerNode(Node):
     def _evaluate(self) -> None:
         if self._state == self.COMPLETE:
             return
+        if self._state == self.STOPPING:
+            if self._motion_request is None:
+                self._request_motion(self._stop_client, self._on_completion_stop)
+            return
+
+        if self._motion_request is not None:
+            return
 
         if self._state in (
             self.VALIDATING,
@@ -703,6 +724,14 @@ class ExplorerNode(Node):
         if self._completion_count < self._completion_checks:
             return
 
+        if self._stop_client is not None:
+            self._set_state(self.STOPPING, "awaiting_motor_disarm")
+            self._request_motion(self._stop_client, self._on_completion_stop)
+            return
+
+        self._publish_completion()
+
+    def _publish_completion(self):
         self._set_state(self.COMPLETE, "completion_checks_passed")
         self.finish_benchmark("complete")
 
@@ -796,9 +825,81 @@ class ExplorerNode(Node):
             f"Path validated with {len(path.poses)} poses"
         )
 
+        if self._prepare_client is None:
+            self._start_navigation()
+        elif self._nav_client.server_is_ready():
+            self._request_motion(self._prepare_client, self._on_motion_prepared)
+        else:
+            self._fail_latched_goal("NavigateToPose server is not ready")
+
+    def _request_motion(self, client, done):
+        if self._shutting_down:
+            return
+        if not client.service_is_ready():
+            done(False, "service unavailable")
+            return
+        try:
+            future = client.call_async(Trigger.Request())
+        except Exception as exc:
+            if client is self._prepare_client:
+                self._revoke_prepared_motion()
+            done(False, str(exc))
+            return
+        self._motion_request = (client, future, time.monotonic() + 2.0, done)
+
+    def _poll_motion_request(self):
+        if self._motion_request is None:
+            return
+        client, future, deadline, done = self._motion_request
+        if not future.done() and time.monotonic() < deadline:
+            return
+        self._motion_request = None
+        if not future.done():
+            future.cancel()
+            if client is self._prepare_client:
+                # The server may have prepared despite a lost reply. Hold the
+                # base before considering another frontier.
+                self._revoke_prepared_motion()
+            done(False, "service timed out")
+            return
+        try:
+            response = future.result()
+        except Exception as exc:
+            if client is self._prepare_client:
+                self._revoke_prepared_motion()
+            done(False, str(exc))
+            return
+        done(response.success, response.message)
+
+    def _on_motion_prepared(self, success, message):
+        if not success:
+            self._fail_latched_goal(f"physical motion preparation failed: {message}")
+            return
+        self.get_logger().info("Physical motion prepared for frontier goal")
         self._start_navigation()
 
+    def _on_completion_stop(self, success, message):
+        if success:
+            self.get_logger().info("Physical STOP/DISARM confirmed")
+            self._publish_completion()
+        else:
+            self.get_logger().warning(f"Physical STOP/DISARM unconfirmed: {message}; retrying")
+
+    def stop_on_shutdown(self):
+        if self._stop_client is None or self._state == self.COMPLETE or not rclpy.ok():
+            return
+        self._shutting_down = True
+        self._motion_request = None
+        try:
+            if self._stop_client.service_is_ready():
+                future = self._stop_client.call_async(Trigger.Request())
+                rclpy.spin_until_future_complete(self, future, timeout_sec=0.8)
+        except Exception as exc:
+            self.get_logger().warning(f"Shutdown STOP unconfirmed: {exc}")
+
     def _start_navigation(self) -> None:
+        if self._shutting_down:
+            return
         if self._latched_goal is None:
             self._set_state(self.SEARCHING, "no_latched_goal")
             return
@@ -806,6 +907,7 @@ class ExplorerNode(Node):
         if not self._nav_client.wait_for_server(
             timeout_sec=0.0
         ):
+            self._revoke_prepared_motion()
             self._fail_latched_goal(
                 "NavigateToPose server is not ready"
             )
@@ -828,23 +930,35 @@ class ExplorerNode(Node):
             self._observe("navigation_start", goal=pose_fields(request.pose))
             self._diagnostic_snapshot(stamp_ns(request.pose.header.stamp), reason="navigation_start")
         self._observe("navigation_request")
-        future = self._nav_client.send_goal_async(
-            request
-        )
+        try:
+            future = self._nav_client.send_goal_async(request)
+        except Exception:
+            self._revoke_prepared_motion()
+            raise
         future.add_done_callback(
             self._on_nav_goal_response
         )
+
+    def _revoke_prepared_motion(self):
+        if self._stop_client is not None:
+            self._request_motion(self._stop_client, self._on_revocation_stop)
+
+    def _on_revocation_stop(self, success, message):
+        if not success:
+            raise RuntimeError(f"Unable to revoke prepared physical motion: {message}")
 
     def _on_nav_goal_response(self, future) -> None:
         try:
             goal_handle = future.result()
         except Exception as exc:
+            self._revoke_prepared_motion()
             self._fail_latched_goal(
                 f"navigation request failed: {exc}"
             )
             return
 
         if not goal_handle.accepted:
+            self._revoke_prepared_motion()
             self._fail_latched_goal(
                 "NavigateToPose rejected goal"
             )
@@ -864,6 +978,7 @@ class ExplorerNode(Node):
         try:
             wrapped = future.result()
         except Exception as exc:
+            self._revoke_prepared_motion()
             self._fail_latched_goal(
                 f"navigation result failed: {exc}"
             )
@@ -1027,12 +1142,13 @@ def main(args=None) -> None:
     outcome = "interrupted"
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     except Exception:
         outcome = "error"
         raise
     finally:
+        node.stop_on_shutdown()
         node.finish_benchmark(outcome)
         node.destroy_node()
 

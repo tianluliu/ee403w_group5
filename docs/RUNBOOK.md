@@ -534,9 +534,7 @@ and still needs a floor measurement. [Pololu motor specifications](https://www.p
 
 #### Establish the raw motor signs with wheels raised
 
-Previous bench tests demonstrate motion but leave the positive-duty
-direction of each channel ambiguous. The hand-rolled encoder signs do
-not establish motor polarity. Keep the chassis supported with both
+The team verified both raw motor signs are +1. Use this procedure if motor wiring changes or polarity needs to be rechecked. Keep the chassis supported with both
 wheels clear and an operator at the motor power disconnect. Stop every
 other hardware or Nav2 launch. Use the Pi terminal setup above in each
 terminal. Make a disposable **wheels-up-only** config that uses +1 for
@@ -545,8 +543,8 @@ both raw motor commands and leaves the repository config disabled.
 ```bash
 bench_cfg="$(mktemp -d)/wheels-up.toml"
 sed -e 's/^motors_enabled = false$/motors_enabled = true/' \
-    -e 's/^# left_motor_sign .*/left_motor_sign = 1/' \
-    -e 's/^# right_motor_sign .*/right_motor_sign = 1/' \
+    -e 's/^left_motor_sign .*/left_motor_sign = 1/' \
+    -e 's/^right_motor_sign .*/right_motor_sign = 1/' \
     config/robot.toml > "$bench_cfg"
 ros2 launch robot_bringup physical_hardware.launch.py config_path:="$bench_cfg" enable_motion:=true
 ```
@@ -576,27 +574,15 @@ and the DISARMED diagnostic. End the wheels-up launch with Ctrl-C.
 
 #### Deliberately enable the floor-test config
 
-Enter the two measured signs when prompted. Use a separate local file and
-leave the tracked config disabled. Rebuild `robot_base_bridge` and
+Use a separate local file and leave the tracked config disabled. Rebuild `robot_base_bridge` and
 `robot_bringup` and source the updated workspace after switching commits.
 
 ```bash
-read -r -p 'Verified left motor sign (+1 or -1): ' left_sign
-read -r -p 'Verified right motor sign (+1 or -1): ' right_sign
-left_sign="${left_sign#+}"
-right_sign="${right_sign#+}"
 floor_cfg="$HOME/.config/ee403w/robot-powered-nav.toml"
-if [[ "$left_sign" =~ ^-?1$ && "$right_sign" =~ ^-?1$ ]]; then
-  mkdir -p "$(dirname "$floor_cfg")"
-  sed -e 's/^motors_enabled = false$/motors_enabled = true/' \
-      -e "s/^# left_motor_sign .*/left_motor_sign = $left_sign/" \
-      -e "s/^# right_motor_sign .*/right_motor_sign = $right_sign/" \
-      config/robot.toml > "$floor_cfg"
-  ros2 launch robot_bringup physical_nav.launch.py config_path:="$floor_cfg" \
-    enable_motion:=true manual_slam_validated:=true
-else
-  printf 'Enter verified motor signs before launching.\n' >&2
-fi
+mkdir -p "$(dirname "$floor_cfg")"
+sed 's/^motors_enabled = false$/motors_enabled = true/' config/robot.toml > "$floor_cfg"
+ros2 launch robot_bringup physical_nav.launch.py config_path:="$floor_cfg" \
+  enable_motion:=true manual_slam_validated:=true
 ```
 
 Before sending a goal, check live SLAM, pose, costmaps, and the command path.
@@ -676,3 +662,85 @@ the map. Add Raw Messages panels for `/collision_monitor_state`,
 the initial Pi load. If enabled for a later diagnostic, Jazzy can
 publish `/optimal_trajectory`, `/transformed_global_plan`, and
 `/trajectories`. Keep frontier exploration off for this milestone.
+
+
+### First powered autonomous mapping run
+
+Run from the sourced Pi workspace with the checked-out physical integration
+branch. Check the temporary 0.40 m square against the rover, clear the run
+area, and keep an operator by the motor power disconnect. Start in an
+unknown room with a clear view of the surroundings. The launch starts live
+physical SLAM and Nav2, and its explorer sends goals through Nav2 and the
+collision monitor. Its frontier clearance is derived from the footprint and
+padding, approximately 0.303 m. The explorer prepares each goal through the
+base service, so no manual preparation call is needed.
+
+Generate a separate local config from the Pi's actual hardware config.
+If you use a different site-specific config, use its path for `source_cfg`.
+Confirm the first command shows the actual Uno and C1 by-id paths. The
+diff should show only `motors_enabled` changing.
+
+```bash
+source_cfg="$LIDAR_ROBOT_ROOT/config/robot.toml"
+powered_cfg="$HOME/.config/ee403w/robot-autonomous.toml"
+grep -E '^(arduino_port|lidar_port|left_motor_sign|right_motor_sign)[[:space:]]*=' "$source_cfg"
+mkdir -p "$(dirname "$powered_cfg")"
+sed 's/^motors_enabled = false$/motors_enabled = true/' "$source_cfg" > "$powered_cfg"
+diff -u "$source_cfg" "$powered_cfg"
+```
+
+Terminal 1 starts powered autonomous exploration. Omitting the three
+opt-ins instead launches physical preview with motors disabled.
+
+```bash
+ros2 launch robot_bringup physical_explore.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-autonomous.toml" \
+  enable_motion:=true manual_slam_validated:=true autonomous:=true
+```
+
+Expect a `uno-1.1` capability `03`, DISARMED startup, the real C1 scan,
+active Nav2 controllers and collision monitor, and `Explorer ready in
+AUTONOMOUS mode`. For each frontier expect `Path validated`, `Physical
+motion prepared for frontier goal`, and then `Autonomous navigation goal
+accepted`. A preparation failure suppresses the frontier and sends no goal.
+A collision-induced zero during motion disarms the session. That goal
+cannot resume motor output and can fail through Nav2's progress checks.
+Only preparation for a later, separately validated goal can start the next
+session. An operator STOP or watchdog hold blocks even those requests.
+After an operator STOP, stop the launch before starting a new trial.
+
+Terminal 2 is the emergency STOP. Keep the command ready before launch.
+
+```bash
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```
+
+Terminal 3 starts Foxglove.
+
+```bash
+ros2 launch foxglove_bridge foxglove_bridge_launch.xml
+```
+
+Open a 3D panel fixed to `map` in top-down mode. Enable `/map`, `/scan`,
+TF, `/plan`, `/exploration/markers`, `/exploration/goal_preview`,
+`/local_costmap/costmap`, `/global_costmap/costmap`,
+`/local_costmap/published_footprint`, and `/global_costmap/published_footprint`.
+Use Raw Messages for `/collision_monitor_state`, `/physical/encoders`,
+`/diagnostics`, and `/exploration/complete`.
+
+Run monitoring commands individually in sourced terminals.
+
+```bash
+ros2 topic echo /exploration/complete --qos-durability transient_local
+ros2 topic echo /physical/encoders
+ros2 topic echo /collision_monitor_state
+ros2 topic echo /diagnostics
+ros2 topic echo /map --once --field header --qos-durability transient_local
+ros2 topic echo /plan --once --field header
+```
+
+At autonomous completion expect `Physical STOP/DISARM confirmed` before
+`EXPLORATION COMPLETE` and a true completion message. Confirm zero duty
+and DISARMED in the base diagnostics. If a shutdown interrupts ROS service
+delivery, the physical launch also shuts down the base, which sends
+best-effort STOP/DISARM on close. The Uno remains the independent backstop.

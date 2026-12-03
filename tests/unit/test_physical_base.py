@@ -272,13 +272,7 @@ class PhysicalConfigTests(unittest.TestCase):
     def test_real_config_allows_calibrated_sensors_and_refuses_mock(self):
         for scope in ("physical_odometry", "physical_lidar", "physical_navigation", "physical_drive"):
             with self.subTest(scope=scope):
-                if scope != "physical_drive":
-                    REAL.require_complete(scope)
-                else:
-                    with self.assertRaises(IncompleteHardwareConfig) as ctx:
-                        REAL.require_complete(scope)
-                    self.assertCountEqual(ctx.exception.missing,
-                                          ["drivetrain.left_motor_sign", "drivetrain.right_motor_sign"])
+                REAL.require_complete(scope)
                 with self.assertRaisesRegex(IncompleteHardwareConfig, "mock configuration"):
                     MOCK.require_complete(scope)
         self.assertFalse(REAL.safety.motors_enabled)
