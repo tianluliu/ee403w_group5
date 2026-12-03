@@ -1,5 +1,6 @@
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -79,7 +80,8 @@ class SupervisorObservationTests(unittest.TestCase):
                     "_prepare_validated_goal", "_wait_for_physical_ready", "_advance_readiness_wait",
                     "_on_revocation_stop", "_fail_latched_goal", "_on_physical_base_fault",
                     "_cancel_faulted_goal", "_on_fault_stop", "_on_nav_goal_response", "_on_nav_result",
-                    "_publish_goal_keepalive", "_end_navigation", "_finish_nav_result"}
+                    "_publish_goal_keepalive", "_end_navigation", "_finish_nav_result", "_physical_timing_event",
+                    "_cleanup_suppressed", "_is_suppressed"}
         cls.body = [n for n in cls.body if isinstance(n, ast.Assign)
                     or isinstance(n, ast.FunctionDef) and n.name in selected]
         cls.bases = []
@@ -95,6 +97,9 @@ class SupervisorObservationTests(unittest.TestCase):
         exec(compile(module, str(path), 'exec'), namespace)
         node = namespace['ExplorerNode']()
         node._benchmark = None
+        node._evaluation_pub = None
+        node._last_completion_sample = None
+        node._candidate_first_seen_ns = None
         node._stop_client = node._prepare_client = node._motion_request = None
         node._shutting_down = False
         node._physical_nav_goal = None
@@ -339,6 +344,39 @@ class PhysicalExplorerServiceTests(unittest.TestCase):
         node._poll_motion_request()
         node._fail_latched_goal.assert_called_once_with("physical motion preparation failed: operator hold")
         node._start_navigation.assert_not_called()
+
+    def test_physical_completion_keeps_one_second_samples(self):
+        from unittest.mock import Mock, patch
+
+        node = self.node()
+        node._evaluation_pub = Mock()
+        for step in range(9):
+            with patch.object(time, "monotonic", return_value=step * 0.5):
+                node._handle_no_usable_frontiers(0, 100)
+            self.assertEqual(node._completion_count, step // 2 + 1)
+            if step < 8:
+                node._complete_pub.publish.assert_not_called()
+        node._complete_pub.publish.assert_called_once()
+
+    def test_physical_suppression_blocks_immediate_frontier_retry(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        node = self.node()
+        node._cleanup_suppressed = type(node)._cleanup_suppressed.__get__(node)
+        node._failure_suppression_s = 9.0
+        node._suppression_radius_m = 0.35
+        node._latched_goal = SimpleNamespace(pose=SimpleNamespace(
+            position=SimpleNamespace(x=1.0, y=2.0)))
+        nearby = SimpleNamespace(pose=SimpleNamespace(position=SimpleNamespace(x=1.0, y=2.1)))
+        with patch.object(time, "monotonic", return_value=100.0):
+            node._fail_latched_goal("blocked")
+        with patch.object(time, "monotonic", return_value=108.9):
+            node._cleanup_suppressed()
+            self.assertTrue(node._is_suppressed(nearby))
+        with patch.object(time, "monotonic", return_value=109.1):
+            node._cleanup_suppressed()
+            self.assertFalse(node._is_suppressed(nearby))
 
     def test_completion_waits_for_an_acknowledged_stop(self):
         from concurrent.futures import Future

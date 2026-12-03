@@ -24,7 +24,9 @@ def _exploration_actions(context):
     clearance = max(math.hypot(x, y) for x, y in body.footprint) + body.footprint_padding_m
     parameters = {"autonomous": autonomous, "clearance_m": clearance, "use_sim_time": False}
     if autonomous:
-        parameters.update(prepare_motion_service="/physical_base/prepare_autonomous_motion",
+        parameters.update(decision_period_s=0.5, persistence_checks=2, settle_time_s=0.5,
+                          failure_suppression_s=9.0,
+                          prepare_motion_service="/physical_base/prepare_autonomous_motion",
                           stop_motion_service="/physical_base/stop",
                           readiness_topic="/physical/timing",
                           revoke_motion_service="/physical_base/revoke_autonomous_motion")

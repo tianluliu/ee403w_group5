@@ -673,6 +673,7 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         self.assertNotIn("prepare_motion_service", params)
         self.assertNotIn("stop_motion_service", params)
         self.assertNotIn("physical_nav_manager", params)
+        self.assertNotIn("decision_period_s", params)
 
     def test_powered_exploration_requires_all_opt_ins_and_routes_through_nav(self):
         from dataclasses import replace
@@ -699,6 +700,9 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
                                                physical_backup="true")
         params = env["Node"].call_args_list[0].kwargs["parameters"][0]
         self.assertTrue(params["autonomous"])
+        self.assertEqual([params[name] for name in ("decision_period_s", "persistence_checks",
+                                                   "settle_time_s", "failure_suppression_s")],
+                         [0.5, 2, 0.5, 9.0])
         self.assertEqual(params["prepare_motion_service"], "/physical_base/prepare_autonomous_motion")
         self.assertEqual(params["stop_motion_service"], "/physical_base/stop")
         self.assertEqual(params["readiness_topic"], "/physical/timing")

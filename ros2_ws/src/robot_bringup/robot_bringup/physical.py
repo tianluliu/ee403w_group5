@@ -127,11 +127,22 @@ def navigation_actions(context):
 
 
 def rewrite_backup_tree(tree):
-    backups = list(tree.iter("BackUp"))
-    if len(backups) != 1:
-        raise RuntimeError("Expected one BackUp recovery in the installed Jazzy NavigateToPose tree")
-    backups[0].attrib.update(
+    recovery = tree.find(".//RoundRobin[@name='RecoveryActions']")
+    pipeline = tree.find(".//PipelineSequence[@name='NavigateWithReplanning']")
+    follow = None if pipeline is None else pipeline.find("RecoveryNode[@name='FollowPath']")
+    expected = ["Sequence", "Spin", "Wait", "BackUp"]
+    if (recovery is None or [child.tag for child in recovery] != expected
+            or follow is None or follow.find("FollowPath") is None):
+        raise RuntimeError("Unexpected recovery layout in the installed Jazzy NavigateToPose tree")
+
+    clear, spin, wait, backup = recovery
+    backup.attrib.update(
         server_name="physical_backup", backup_dist="0.15", backup_speed="0.025", time_allowance="15")
+    spin.attrib.update(spin_dist="0.35", time_allowance="3.0")
+    wait.set("wait_duration", "0.5")
+    recovery[:] = [backup, clear, spin, wait]
+    # Escalate the first recoverable FollowPath failure directly to system recovery.
+    pipeline[list(pipeline).index(follow)] = follow.find("FollowPath")
 
 
 def physical_backup_actions():

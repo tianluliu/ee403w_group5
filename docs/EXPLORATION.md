@@ -191,3 +191,12 @@ Optional observational hooks record readiness, evaluations, candidate replacemen
 latching, planner/navigation requests and results, failures, suppression and
 completion. Existing scoring, persistence, suppression and completion decisions
 are unchanged. See `BENCHMARKING.md` for metric definitions and limitations.
+
+### Powered physical timing profile
+
+The physical autonomous launch evaluates candidates every 0.5 s, latches
+after two consistent checks, settles for 0.5 s and suppresses a failed
+frontier for 9 s. Planner validation still precedes dispatch. Completion
+uses five checks at least one second apart with the existing map-growth
+limit. See the [runbook](RUNBOOK.md#measure-physical-exploration-responsiveness)
+for the timing fields and bag topics.

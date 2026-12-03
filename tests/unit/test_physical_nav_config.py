@@ -143,3 +143,17 @@ class PhysicalNavConfigTests(unittest.TestCase):
             self.assertIn(value, zones["FootprintApproach"])
         self.assertNotIn("VelocityPolygonHardStop", self.sim)
         self.assertNotIn("VelocityPolygonSlow", self.sim)
+
+    def test_physical_progress_checker_accepts_slow_motion_and_detects_stall(self):
+        checker = self.sections(self.physical)["controller_server"]
+        self.assertIn("plugin: nav2_controller::PoseProgressChecker", checker)
+        radius, angle, allowance = (float(re.search(rf"{name}: (\S+)", checker)[1]) for name in
+                                    ("required_movement_radius", "required_movement_angle",
+                                     "movement_time_allowance"))
+        self.assertEqual((radius, angle, allowance), (0.02, 0.15, 3.0))
+        # Jazzy renews the baseline for displacement or yaw strictly above
+        # threshold. At 10 Hz the first check beyond 3 s fails if stationary.
+        self.assertGreater(0.01 * (allowance - 0.1), radius)
+        self.assertGreater(0.1 * (allowance - 0.1), angle)
+        self.assertFalse(0.0 > radius or 0.0 > angle)
+        self.assertNotIn("required_movement_radius: 0.02", self.sim)

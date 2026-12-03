@@ -302,8 +302,13 @@ received a continuous −0.005 m/s after the ramp, with the Uno reporting
 TF/source stops occurred outside both retreats. The physical reverse
 SlowZone now passes 80% of the requested speed in the existing reverse
 envelope, initially targeting −0.020 m/s (about 80‰). This trial value
-still requires loaded drivetrain validation. The forward ratio, HardStop,
-recovery request, behavior tree order and TF configuration carry over.
+still requires loaded drivetrain validation. The forward ratio, HardStop, recovery request and TF configuration
+carry over. The physical-only responsiveness profile now uses
+BackUp-first recovery, a 3 s pose progress allowance, and 0.5 s explorer
+evaluation and settle periods. The initial timing target is BackUp
+within about 5 s of a genuine stationary stall under healthy conditions.
+Demo responsiveness still needs a motor-free Jazzy pass and a powered
+timing capture.
 
 ## Demo-only work
 

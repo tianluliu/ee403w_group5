@@ -268,6 +268,8 @@ class ExplorerNode(Node):
 
         self._completion_count = 0
         self._last_known_count = None
+        self._last_completion_sample = None
+        self._candidate_first_seen_ns = None
 
         benchmark_path = self.get_parameter("benchmark_path").value
         if self._tf_diagnostics and not benchmark_path:
@@ -343,6 +345,13 @@ class ExplorerNode(Node):
             self._observe("evaluator_timing", duration_s=time.monotonic() - started,
                           estimated_lateness_s=max(0.0, started - due), interval_s=interval,
                           state=self._state)
+
+    def _physical_timing_event(self, event, **fields):
+        if self._evaluation_pub is not None:
+            self._evaluation_pub.publish(String(data=json.dumps({
+                "event": event, "ros_now_ns": self.get_clock().now().nanoseconds,
+                "attempt_id": self._attempt_id, **fields,
+            })))
 
     def _on_diagnostic_plan(self, msg):
         if msg.poses:
@@ -722,6 +731,8 @@ class ExplorerNode(Node):
                 self._observe("candidate_replacement")
             self._candidate_pose = pose
             self._candidate_count = 1
+            if self._evaluation_pub is not None:
+                self._candidate_first_seen_ns = self.get_clock().now().nanoseconds
 
         self.get_logger().info(
             f"Candidate persistence "
@@ -734,6 +745,7 @@ class ExplorerNode(Node):
         self._attempt_id += 1
         self._observe("latched", x=pose.pose.position.x, y=pose.pose.position.y)
         self._latched_goal = copy.deepcopy(pose)
+        self._physical_timing_event("frontier_latched", first_seen_ns=self._candidate_first_seen_ns)
         self._reset_candidate()
 
         self.get_logger().info(
@@ -788,6 +800,13 @@ class ExplorerNode(Node):
                 self._last_summary = summary
 
             return
+
+        if self._evaluation_pub is not None:
+            # Keep the original one-second completion sampling interval.
+            now = time.monotonic()
+            if self._last_completion_sample is not None and now - self._last_completion_sample < 1.0:
+                return
+            self._last_completion_sample = now
 
         if self._last_known_count is None:
             known_growth = 0
@@ -1092,6 +1111,7 @@ class ExplorerNode(Node):
         except Exception:
             self._revoke_prepared_motion()
             raise
+        self._physical_timing_event("navigate_to_pose_sent")
         future.add_done_callback(
             self._on_nav_goal_response
         )
@@ -1152,6 +1172,7 @@ class ExplorerNode(Node):
             return
 
         self._observe("navigation_result", status=wrapped.status, **result_fields(wrapped.result))
+        self._physical_timing_event("navigate_to_pose_finished", status=wrapped.status)
         if self._tf_diagnostics:
             self._diagnostic_snapshot(reason="navigation_result")
         self._end_navigation(lambda: self._finish_nav_result(wrapped))

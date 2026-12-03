@@ -1134,6 +1134,35 @@ ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
 ros2 bag info "$run_dir/bag"
 ```
 
+#### Measure physical exploration responsiveness
+
+The powered physical NavigateToPose tree escalates the first recoverable
+FollowPath failure to BackUp. It replans after a successful recovery.
+If needed, the recovery order continues with a local and global costmap
+clear, a 0.35 rad Spin with a 3 s allowance, and a final 0.5 s Wait. The
+1 Hz global replan rate, planner-side contextual recovery and six outer
+retries carry over. The physical progress checker allows 3 s between
+pose changes exceeding 0.02 m or 0.15 rad. The explorer evaluates every
+0.5 s, requires two consistent candidate checks and planner validation,
+settles for 0.5 s, and suppresses failed goals for 9 s. Completion still
+uses five checks at least one second apart.
+
+Add `/physical/frontier_timing`, `/rosout`, and `/plan` to the BackUp bag.
+Use each event's source stamp on the Pi ROS clock.
+
+| Interval | Start | End |
+|---|---|---|
+| Candidate detection to dispatch | `frontier_latched.first_seen_ns` | `navigate_to_pose_sent.ros_now_ns` with the same attempt ID |
+| Navigation failure to retreat | Controller's `Failed to make progress` or other FollowPath failure on `/rosout` | `Physical BackUp started` on `/rosout` |
+| Recovery to replan/control | `Physical BackUp ended: distance reached` on `/rosout` | First subsequent navigation plan on `/plan` and controller's `Received a goal, begin computing control effort` |
+| Outer goal result to next dispatch | `navigate_to_pose_finished.ros_now_ns` | Next `navigate_to_pose_sent.ros_now_ns` |
+
+Confirm at least one genuine obstacle-induced stall with rear clearance.
+Measure both the stationary interval and the failure-to-BackUp interval.
+Also check the next valid frontier dispatch after a goal result. Keep
+the existing speed limits during the trial. The 3 s BackUp no-progress
+guard still protects blocked or ineffective reverse attempts.
+
 #### Diagnose an encoder hold and a stalled physical retreat
 
 Compare the three velocity topics during each `Physical BackUp started`
