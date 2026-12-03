@@ -2,10 +2,12 @@
 
 import json
 import os
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
 from pathlib import Path
 
-from launch.actions import DeclareLaunchArgument, EmitEvent, IncludeLaunchDescription, RegisterEventHandler
-from launch.event_handlers import OnProcessExit
+from launch.actions import DeclareLaunchArgument, EmitEvent, IncludeLaunchDescription, OpaqueFunction, RegisterEventHandler
+from launch.event_handlers import OnProcessExit, OnShutdown
 from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
@@ -98,6 +100,9 @@ def navigation_actions(context):
     motion = LaunchConfiguration("enable_motion").perform(context) == "true"
     if motion and LaunchConfiguration("manual_slam_validated").perform(context) != "true":
         raise ValueError("validate controlled movement and manual SLAM before enabling Nav2 motion")
+    backup = LaunchConfiguration("physical_backup").perform(context) == "true"
+    if backup and not motion:
+        raise ValueError("physical_backup requires the powered physical launch")
     path, cfg = physical_config(context, motion=motion)
     cfg.require_complete("physical_navigation")
     # RewrittenYaml applies each leaf to both physical costmaps. Footprint needs
@@ -112,14 +117,48 @@ def navigation_actions(context):
         convert_types=True,
     )
     autostart = LaunchConfiguration("navigation_autostart").perform(context) == "true"
-    return [
-        include("robot_bringup", "physical_slam.launch.py",
-                config_path=path, enable_motion=LaunchConfiguration("enable_motion")),
-        *nav2_actions(parameters, autostart=autostart),
+    actions = [include("robot_bringup", "physical_slam.launch.py",
+                       config_path=path, enable_motion=LaunchConfiguration("enable_motion"))]
+    tree_path = None
+    if backup:
+        tree_path, backup_actions = physical_backup_actions()
+        actions.extend(backup_actions)
+    return actions + nav2_actions(parameters, autostart=autostart, tree_path=tree_path)
+
+
+def rewrite_backup_tree(tree):
+    backups = list(tree.iter("BackUp"))
+    if len(backups) != 1:
+        raise RuntimeError("Expected one BackUp recovery in the installed Jazzy NavigateToPose tree")
+    backups[0].attrib.update(
+        server_name="physical_backup", backup_dist="0.15", backup_speed="0.025", time_allowance="15")
+
+
+def physical_backup_actions():
+    from ament_index_python.packages import get_package_share_directory
+    source = (Path(get_package_share_directory("nav2_bt_navigator")) / "behavior_trees"
+              / "navigate_to_pose_w_replanning_and_recovery.xml")
+    tree = ElementTree.parse(source)
+    rewrite_backup_tree(tree)
+    scratch = TemporaryDirectory(prefix="rover-physical-nav-")
+    output = Path(scratch.name) / "navigate_to_pose.xml"
+    tree.write(output, encoding="utf-8", xml_declaration=True)
+
+    def cleanup(_context):
+        scratch.cleanup()
+
+    backup = Node(package="robot_base_bridge", executable="physical_backup_node",
+                  output="screen", parameters=[{"use_sim_time": False}])
+    return str(output), [
+        RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=cleanup)])),
+        RegisterEventHandler(OnProcessExit(target_action=backup, on_exit=[
+            EmitEvent(event=Shutdown(reason="physical backup process exited")),
+        ])),
+        backup,
     ]
 
 
-def nav2_actions(parameters, *, autostart=True):
+def nav2_actions(parameters, *, autostart=True, tree_path=None):
     # Only launch the navigation servers that have a defined route through
     # velocity smoothing and collision monitoring. There are no docking clients.
     servers = (
@@ -133,7 +172,10 @@ def nav2_actions(parameters, *, autostart=True):
     )
     return [
         *[Node(package=package, executable=name, name=name, output="screen",
-               parameters=[parameters, {"use_sim_time": False}], remappings=remappings)
+               parameters=[parameters, {"use_sim_time": False}]
+               + ([{"default_nav_to_pose_bt_xml": tree_path}]
+                  if name == "bt_navigator" and tree_path is not None else []),
+               remappings=remappings)
           for package, name, remappings in servers],
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager",
              name="lifecycle_manager_physical_navigation", output="screen",

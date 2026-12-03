@@ -309,3 +309,16 @@ to `mock_robot`. When true, `/sim/control_diagnostics` publishes 1 Hz JSON in
 `SIM_DIAGNOSTICS.md`. No control/TF topic ownership changes. The mock MCU now
 accepts an optional observation callback and exposes read-only
 `diagnostic_state()`; neither sends frames nor ticks/refreshes deadlines.
+
+### Physical recovery action
+
+Powered physical exploration routes the NavigateToPose tree's BackUp
+step to `/physical_backup` using Jazzy's `nav2_msgs/action/BackUp`.
+The endpoint publishes stamped reverse or zero commands to
+`/cmd_vel_nav`. The physical smoother publishes `/cmd_vel_smoothed`
+to Collision Monitor, which owns final `/cmd_vel` for the base. The
+endpoint reads measured `/odom`, the autonomous keepalive and physical
+diagnostics. The base remains the sole owner of the lease, motor session
+and Uno serial connection. The tree requests 0.15 m, 0.025 m/s and 15 s.
+The endpoint rejects requests exceeding 0.20 m, 0.03 m/s or 15 s.
+Normal and simulated navigation use the stock recovery endpoint.

@@ -276,7 +276,19 @@ The next trial uses one return for each directional zone, enlarged
 envelopes, a 0.20 slowdown factor, and a 0.05 m/s physical forward cap.
 The operator still needs to measure all four rigid extents. See the
 [runbook](RUNBOOK.md#record-the-next-powered-obstacle-trial) for synchronized
-scan and velocity recording. Non-contact operation is still unverified.
+scan and velocity recording.
+
+On `2fa26ee`, the operator reported that the enlarged one-return zones
+slowed and then stopped the rover before contact. Nav2 could not resume
+progress. Spin timed out and Jazzy's stock BackUp aborted its internal
+costmap check before sending reverse velocity. Powered physical
+exploration now routes only the BackUp recovery to a local
+`nav2_msgs/action/BackUp` server upstream of the existing smoother and
+Collision Monitor. The initial retreat requests 0.15 m at 0.025 m/s
+with a 15 s timeout and requires odometric progress. The supplied run
+bag remains on the Pi at
+`/home/robot/rover-runs/obstacle-20261203-041745/bag`. Actual reverse
+recovery still needs Jazzy integration and a controlled powered trial.
 
 ## Demo-only work
 

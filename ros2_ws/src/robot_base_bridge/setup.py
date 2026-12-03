@@ -19,6 +19,7 @@ setup(
     entry_points={
         "console_scripts": [
             "physical_base_node = robot_base_bridge.physical_base_node:main",
+            "physical_backup_node = robot_base_bridge.physical_backup_node:main",
             "heartbeat_node = robot_base_bridge.heartbeat_node:main",
         ],
     },

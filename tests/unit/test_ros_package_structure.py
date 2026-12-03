@@ -31,6 +31,7 @@ ALLOWED_THIRD_PARTY = {
     "std_srvs",
     "diagnostic_msgs",
     "nav2_common",
+    "ament_index_python",
     "sensor_msgs",
     "geometry_msgs",
     "nav_msgs",
@@ -178,6 +179,7 @@ class PackageMetadataTests(unittest.TestCase):
     def test_setup_py_name_matches_and_entry_points_resolve(self):
         expected = {
             "robot_base_bridge": {
+                "physical_backup_node": ("robot_base_bridge.physical_backup_node", "main"),
                 "physical_base_node": ("robot_base_bridge.physical_base_node", "main"),
                 "heartbeat_node": (
                     "robot_base_bridge.heartbeat_node",
@@ -427,6 +429,17 @@ class SafetyBoundaryTests(unittest.TestCase):
                     continue
 
                 tokens = code_tokens(path)
+                if relative == "robot_base_bridge/robot_base_bridge/physical_backup_node.py":
+                    publishers = [
+                        ast.unparse(call) for call in ast.walk(ast.parse(path.read_text()))
+                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and call.func.attr == "create_publisher"
+                    ]
+                    self.assertEqual(publishers, ["self.create_publisher(TwistStamped, 'cmd_vel_nav', 1)"])
+                    tokens = [token for token in tokens if token not in {
+                        "cmd_vel_nav", "TwistStamped", "geometry_msgs.msg.TwistStamped",
+                        "Physical BackUp started through cmd_vel_nav",
+                    }]
 
                 if path.read_text().strip():
                     self.assertTrue(
@@ -653,7 +666,8 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         env["_exploration_actions"](None)
         env["include"].assert_called_once_with("robot_bringup", "physical_nav.launch.py",
                                                config_path="robot.toml", enable_motion="false",
-                                               manual_slam_validated="false", navigation_autostart="true")
+                                               manual_slam_validated="false", navigation_autostart="true",
+                                               physical_backup="false")
         params = env["Node"].call_args.kwargs["parameters"][0]
         self.assertFalse(params["autonomous"])
         self.assertNotIn("prepare_motion_service", params)
@@ -681,7 +695,8 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         env["_exploration_actions"](None)
         env["include"].assert_called_once_with("robot_bringup", "physical_nav.launch.py",
                                                config_path="robot.toml", enable_motion="true",
-                                               manual_slam_validated="true", navigation_autostart="false")
+                                               manual_slam_validated="true", navigation_autostart="false",
+                                               physical_backup="true")
         params = env["Node"].call_args_list[0].kwargs["parameters"][0]
         self.assertTrue(params["autonomous"])
         self.assertEqual(params["prepare_motion_service"], "/physical_base/prepare_autonomous_motion")

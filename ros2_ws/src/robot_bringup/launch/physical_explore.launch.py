@@ -33,7 +33,7 @@ def _exploration_actions(context):
     actions = [
         include("robot_bringup", "physical_nav.launch.py", config_path=path,
                 enable_motion=str(motion).lower(), manual_slam_validated=str(manual_validated).lower(),
-                navigation_autostart=str(not autonomous).lower()),
+                navigation_autostart=str(not autonomous).lower(), physical_backup=str(autonomous).lower()),
         explorer,
     ]
     if autonomous:

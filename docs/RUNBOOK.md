@@ -1055,6 +1055,70 @@ stop can clear. `stop_pub_timeout` governs how long zero commands are
 published while stopped; it is unchanged and does not provide
 obstacle-clear hysteresis.
 
+#### Verify physical BackUp recovery
+
+With the motor supply disconnected, run the synthetic-scan Jazzy
+integration suite from the sourced workspace before a powered rerun.
+
+```bash
+./scripts/test.sh all
+```
+
+The Collision Monitor test uses the real Jazzy smoother and monitor for
+the recovery action. It expects a forward stop on a 0.39 m front return,
+negative smoothed and final velocity when backing away, and zero final
+velocity with a 0.39 m rear return. It also exercises stale scan stopping
+and the recovery's cancel and no-progress results. It uses synthetic
+odometry and has no motor node.
+
+For the powered front-obstacle trial, reuse the working local
+`robot-autonomous.toml` with its 0.05 m/s forward cap and verified serial
+paths. Position a stationary obstacle that the C1 can see, give the
+rover a clear retreat lane, and keep the STOP command available in a
+separate sourced terminal. Start the bag recorder before launching.
+
+```bash
+run_dir="$HOME/rover-runs/backup-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$run_dir"
+printf '%s\n' "$run_dir"
+ros2 bag record -o "$run_dir/bag" --topics \
+  /cmd_vel_nav /cmd_vel_smoothed /cmd_vel /collision_monitor_state \
+  /scan /odom /physical_hard_stop /physical_slow_zone /physical/encoders \
+  /physical/base_fault /tf /tf_static
+```
+
+In another sourced terminal, launch and save the console log. Use Bash
+and substitute the same run directory printed or selected above.
+
+```bash
+set -o pipefail
+ros2 launch robot_bringup physical_explore.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-autonomous.toml" \
+  enable_motion:=true manual_slam_validated:=true autonomous:=true \
+  2>&1 | tee "$run_dir/launch.log"
+```
+
+Let the accepted navigation goal approach the obstacle. Expect SlowZone
+then HardStop while forward velocity is requested. When Nav2 reaches
+BackUp, look for `Physical BackUp started through cmd_vel_nav`. Compare
+negative commands on `/cmd_vel_nav`, `/cmd_vel_smoothed` and `/cmd_vel`
+with measured reverse displacement in `/odom`. The recovery sends zero
+upstream at 0.15 m of measured retreat, at timeout, or on cancellation,
+authorization loss, fault or invalid odometry. If the rear zone blocks
+reverse, the final command stays zero and the recovery aborts after
+three seconds without at least 0.01 m of reverse progress. Check that
+case in the motor-free integration test first. Do not introduce an
+obstacle by stepping into the powered rover's path.
+
+Use the STOP service immediately if clearance or telemetry is lost.
+End the trial by calling STOP, confirming DISARM, then pressing Ctrl-C
+in the launch and rosbag terminals.
+
+```bash
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+ros2 bag info "$run_dir/bag"
+```
+
 #### Manual relocation ends the run
 
 Do not pick up, translate, or rotate the rover by hand while autonomous
