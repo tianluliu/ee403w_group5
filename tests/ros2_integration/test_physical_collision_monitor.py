@@ -181,6 +181,9 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         check_obstacle([0.55], 0.0, 0.05, 0.0, (0.01, 0.0), slow)
         check_obstacle([0.55], 0.0, -0.04, 0.0, (-0.04, 0.0))
         check_obstacle([0.55], math.pi, -0.025, 0.0, (-0.020, 0.0), reverse_slow)
+        # Jazzy publishes polygon state on transitions. Observe normal reverse
+        # before requiring a new transition back into the same slowdown zone.
+        check_obstacle([1.0], math.pi, -0.04, 0.0, (-0.04, 0.0), zone="")
         check_obstacle([0.55], math.pi, -0.04, 0.0, (-0.032, 0.0), reverse_slow)
         check_obstacle([0.55], math.pi, 0.05, 0.0, (0.05, 0.0))
 
