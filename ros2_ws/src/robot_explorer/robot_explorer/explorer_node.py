@@ -299,6 +299,8 @@ class ExplorerNode(Node):
             self._benchmark = BenchmarkLog(benchmark_path, time.monotonic(), metadata)
             self._benchmark_odom = self.create_subscription(
                 Odometry, "/odom", self._on_benchmark_odom, 100)
+
+        if self._benchmark is not None or self._tf_diagnostics:
             self._decision_period_s = decision_period_s
             self._evaluate_due = time.monotonic() + decision_period_s
             self._last_evaluate_start = None
@@ -311,7 +313,7 @@ class ExplorerNode(Node):
         self._timer = self.create_timer(
             decision_period_s,
             self._evaluate_profiled if self._evaluation_pub is not None else
-            self._evaluate_timed if self._benchmark is not None else self._evaluate,
+            self._evaluate_timed if self._benchmark is not None or self._tf_diagnostics else self._evaluate,
         )
 
         mode = "AUTONOMOUS" if self._autonomous else "DRY-RUN"

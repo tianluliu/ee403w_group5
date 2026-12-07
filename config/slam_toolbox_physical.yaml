@@ -11,6 +11,10 @@ slam_toolbox:
     map_update_interval: 2.0
     max_laser_range: 12.0
     minimum_time_interval: 0.1
+    # Replay of the low-speed physical run showed sparse map updates with
+    # the upstream 0.5 m / 0.5 rad admission thresholds.
+    minimum_travel_distance: 0.05
+    minimum_travel_heading: 0.05
     scan_queue_size: 1
     transform_publish_period: 0.05
     transform_timeout: 0.2

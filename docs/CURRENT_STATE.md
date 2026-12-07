@@ -4,6 +4,17 @@ Software baseline: `d0dce8b` (`Add autonomous frontier exploration`).
 
 This document summarizes what the repository currently does and what remains for physical integration.
 
+## Simulation acceptance and physical candidate
+
+Simulation runtime `40f4990` passed nine of ten held-out missions with
+zero contacts in all ten. The physical integration ports axle frontiers,
+alternate goals, and fresh-map completion. Powered exploration requires an
+evidence-approved geometry profile. Encoder recovery retries once after
+confirmed STOP in the existing deadline and requires fresh telemetry
+and velocity before drive can resume. The Pi startup interruption from
+experimental commit `12812d1` still needs an isolated supervised retest.
+See [PHYSICAL_DEPLOYMENT.md](../PHYSICAL_DEPLOYMENT.md).
+
 ## Executive summary
 
 The Raspberry Pi can run a complete autonomous simulation pipeline:

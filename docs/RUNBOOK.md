@@ -236,6 +236,9 @@ and explicit re-arming while observing PWM.
 
 ## Physical robot bringup on the Pi
 
+Use the [supervised physical candidate procedure](../PHYSICAL_DEPLOYMENT.md)
+for the simulation-accepted port.
+
 Reflash the updated [Uno sketch](../firmware/rover_uno/rover_uno.ino) using the
 macOS procedure above with motor power disconnected. Keep the verified Uno
 pin map and existing wiring. The earlier bench firmware reports capability
@@ -1276,7 +1279,7 @@ with recording and then Foxglove enabled to isolate load effects.
 Preserve the same scan and TF clocks in each run.
 
 An isolated quiet ENC miss logs `ENC reply missed; holding zero until
-fresh telemetry`. A successful next poll within the recovery deadline
+fresh telemetry`. A successful immediate retry within the original recovery deadline
 logs `ENC telemetry recovered; waiting for fresh velocity`. Expect an
 odometry gap, then new odometry before new nonzero drive. Two misses,
 a late recovery, an unconfirmed STOP, malformed serial data or an
