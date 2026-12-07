@@ -134,7 +134,8 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
 
         node.create_subscription(PolygonStamped, "physical_hard_stop", stop_polygons.append, 10)
 
-        def publish_obstacle(ranges, angle, *, publish_scan=True, frame="base_link", increment=0.02):
+        def publish_obstacle(ranges, angle, *, publish_scan=True, frame="base_link",
+                             increment=0.02, capture_stamp=None):
             now = node.get_clock().now()
             stamp = (now - Duration(nanoseconds=1_000_000)).to_msg()
             axle = TransformStamped(child_frame_id="base_link")
@@ -150,11 +151,11 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
             scan = LaserScan(angle_min=angle, angle_max=angle + increment * (len(ranges) - 1),
                              angle_increment=increment, range_min=0.05, range_max=12.0,
                              ranges=ranges)
-            scan.header.stamp = stamp
+            scan.header.stamp = capture_stamp if capture_stamp is not None else stamp
             scan.header.frame_id = frame
             if publish_scan:
                 scan_pub.publish(scan)
-            return scan.header
+            return scan.header, axle.header.stamp
 
         def check_obstacle(ranges, angle, drive, turn, expected, zone=None, *,
                            publish_scan=True, frame="base_link"):
@@ -163,7 +164,8 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
             states.clear()
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
-                cmd = TwistStamped(header=publish_obstacle(ranges, angle, publish_scan=publish_scan, frame=frame))
+                header, _ = publish_obstacle(ranges, angle, publish_scan=publish_scan, frame=frame)
+                cmd = TwistStamped(header=header)
                 cmd.header.frame_id = "base_link"
                 cmd.twist.linear.x = drive
                 cmd.twist.angular.z = turn
@@ -251,29 +253,38 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
 
         scene = None
         scan_enabled = True
+        odometry_valid = True
         operator_hold = False
+        capture = None
 
         def pump(angle, until, timeout=5.0, *, distance=0.39, min_cycles=1):
+            nonlocal capture
             deadline = time.monotonic() + timeout
             cycles = 0
             while time.monotonic() < deadline:
                 if scene is None:
-                    header = publish_obstacle([distance], angle)
+                    header, odom_stamp = publish_obstacle([distance], angle)
                 else:
                     increment = math.tau / 720
                     ranges = [math.inf] * 720
-                    c, s = math.cos(pose[2]), math.sin(pose[2])
+                    # Model a scan whose exact capture transform has already
+                    # crossed DDS. Match its ranges to that same axle pose.
+                    capture_stamp, capture_pose = capture if capture is not None else (None, pose)
+                    c, s = math.cos(capture_pose[2]), math.sin(capture_pose[2])
                     for world_x, world_y in scene:
-                        dx, dy = world_x - pose[0], world_y - pose[1]
+                        dx, dy = world_x - capture_pose[0], world_y - capture_pose[1]
                         x, y = c*dx + s*dy, -s*dx + c*dy
                         i = round((math.atan2(y, x) + math.pi) / increment) % len(ranges)
                         ranges[i] = math.hypot(x, y)
-                    header = publish_obstacle(ranges, -math.pi, frame="laser",
-                                              publish_scan=scan_enabled, increment=increment)
+                    header, odom_stamp = publish_obstacle(
+                        ranges, -math.pi, frame="laser", increment=increment,
+                        capture_stamp=capture_stamp, publish_scan=scan_enabled and capture_stamp is not None)
+                    capture = odom_stamp, tuple(pose)
                 odom = Odometry(child_frame_id="base_link")
-                odom.header.stamp = header.stamp
+                odom.header.stamp = odom_stamp
                 odom.header.frame_id = "odom"
-                odom.pose.pose.position.x, odom.pose.pose.position.y = pose[:2]
+                odom.pose.pose.position.x = pose[0] if odometry_valid else math.nan
+                odom.pose.pose.position.y = pose[1]
                 odom.pose.pose.orientation.z = math.sin(pose[2] / 2)
                 odom.pose.pose.orientation.w = math.cos(pose[2] / 2)
                 odom_pub.publish(odom)
@@ -496,7 +507,7 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         pose[0] = 0.0
 
         for sign in (-1, 1):
-            scene = [(-0.50, 0.0), (0.30, -sign * 0.46)]
+            scene = [(-0.499, 0.0), (0.30, -sign * 0.46)]
             turn = start_backup(math.pi)
             pump(math.pi, lambda: commands and sign * commands[-1].twist.angular.z > 0)
             result = turn.get_result_async()
@@ -514,6 +525,15 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         self.assertEqual(result.result().result.error_code, BackUp.Result.COLLISION_AHEAD)
 
         scan_enabled = True
+        reverse = start_backup(0.0)
+        result = reverse.get_result_async()
+        pump(0.0, lambda: commands and commands[-1].twist.linear.x < 0)
+        odometry_valid = False
+        pump(0.0, lambda: result.done() and commands[-1].twist.linear.x == 0.0)
+        self.assertEqual(result.result().status, GoalStatus.STATUS_ABORTED)
+        self.assertEqual(result.result().result.error_code, BackUp.Result.TF_ERROR)
+
+        odometry_valid = True
         reverse = start_backup(0.0)
         result = reverse.get_result_async()
         pump(0.0, lambda: commands and commands[-1].twist.linear.x < 0)
