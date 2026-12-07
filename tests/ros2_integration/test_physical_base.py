@@ -82,6 +82,12 @@ class PhysicalBaseWiringTests(unittest.TestCase):
         self.assertFalse({"ARM", "DRV"} & {protocol.decode(frame).cmd for frame in link.write_log})
 
     def test_zero_and_resume_then_operator_stop_and_invalid_command(self):
+        self.exercise_motion_session("0", "open-loop")
+
+    def test_feedback_commands_follow_the_same_stop_and_recovery_path(self):
+        self.exercise_motion_session("1", "wheel-feedback-v1")
+
+    def exercise_motion_session(self, feedback, expected_control):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp) / "robot.toml"
             source = (ROOT / "config/robot.toml").read_text()
@@ -92,10 +98,12 @@ class PhysicalBaseWiringTests(unittest.TestCase):
             mcu = MockMotorController(clock, caps=3)
             link = LoopbackTransport(mcu)
             with (patch("robot_base_bridge.physical_base_node.SerialTransport", return_value=link),
-                  patch("robot_base_bridge.physical_base_node.SystemClock", return_value=clock)):
+                  patch("robot_base_bridge.physical_base_node.SystemClock", return_value=clock),
+                  patch.dict("os.environ", {"EE403W_WHEEL_FEEDBACK": feedback})):
                 base = PhysicalBase()
         self.addCleanup(base.destroy_node)
         self.addCleanup(base.shutdown_link)
+        self.assertEqual(base._drive_control_name(), expected_control)
 
         def command(speed):
             msg = TwistStamped()

@@ -1,0 +1,100 @@
+import unittest
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import _bootstrap
+from lidar_robot import protocol
+from lidar_robot.config import load_config
+from lidar_robot.kinematics import Twist, WheelSpeeds, twist_to_drive
+from lidar_robot.motion_session import MotionSession
+from lidar_robot.wheel_feedback import WheelFeedback
+
+CFG = load_config(_bootstrap.CONFIG_DIR / "robot.toml")
+
+
+class WheelFeedbackTests(unittest.TestCase):
+    def setUp(self):
+        self.control = WheelFeedback(CFG)
+
+    def test_feedforward_reduces_straight_duty_and_feedback_cuts_overspeed(self):
+        for request, speed in ((0.05, 0.062), (-0.04, -0.047)):
+            with self.subTest(request=request):
+                target = Twist(request)
+                initial = self.control.compute(target, WheelSpeeds(0, 0), 0)
+                legacy = twist_to_drive(CFG, target)
+                regulated = self.control.compute(target, WheelSpeeds(speed, speed), 100)
+                self.assertLess(abs(initial.left_permille), abs(legacy.left_permille))
+                self.assertLess(abs(regulated.left_permille), abs(initial.left_permille))
+                self.assertLess(abs(regulated.right_permille), abs(initial.right_permille))
+
+    def test_trim_corrects_asymmetry_only_when_both_wheels_roll(self):
+        command = Twist(0.05)
+        split = self.control.compute(command, WheelSpeeds(0.06, 0.03), 10)
+        stalled = self.control.compute(command, WheelSpeeds(0.06, 0.0), 100)
+        self.assertLess(split.left_permille, split.right_permille)
+        self.assertGreater(split.right_permille, stalled.right_permille)
+
+    def test_clockwise_assist_is_paired_and_zero_disables_it_immediately(self):
+        command = Twist(0, -0.08)
+        first = self.control.compute(command, WheelSpeeds(0, 0), 10)
+        self.assertEqual((first.left_permille, first.right_permille), (104, -104))
+        overspeed = self.control.compute(command, WheelSpeeds(0.017, 0), 100)
+        self.assertLess(abs(overspeed.right_permille), 104)
+        rolling = self.control.compute(command, WheelSpeeds(0.015, -0.015), 110)
+        self.assertLess(abs(rolling.right_permille), 104)
+        self.assertEqual(self.control.compute(Twist(), None, 111), self.control.ZERO)
+        self.assertEqual(self.control.compute(command, WheelSpeeds(0, 0), 220), first)
+
+    def test_tiny_commands_never_get_assist_or_duty(self):
+        for command in (Twist(0.003), Twist(-0.003), Twist(0, -0.02)):
+            self.assertEqual(self.control.compute(command, None, 0), self.control.ZERO)
+
+    def test_encoder_loss_and_nonfinite_values_cannot_produce_duty(self):
+        for sample in (None, WheelSpeeds(float("nan"), 0.01)):
+            with self.assertRaisesRegex(ValueError, "valid encoder"):
+                self.control.compute(Twist(0.05), sample, 0)
+
+    def test_reversal_waits_for_wheels_to_stop(self):
+        self.control.compute(Twist(0.05), WheelSpeeds(0.04, 0.04), 0)
+        self.assertEqual(self.control.compute(Twist(-0.04), WheelSpeeds(0.035, 0.029), 100),
+                         self.control.ZERO)
+        command = self.control.compute(Twist(-0.04), WheelSpeeds(0, 0), 200)
+        self.assertLess(command.left_permille, 0)
+        self.assertLess(command.right_permille, 0)
+
+    def test_extreme_targets_obey_twist_and_configured_duty_caps(self):
+        cfg = replace(CFG, limits=replace(CFG.limits, max_duty_permille=110))
+        command = WheelFeedback(cfg).compute(Twist(-10, 10), WheelSpeeds(0, 0), 0)
+        self.assertEqual(command.effective, Twist(-0.04, 0.4))
+        self.assertEqual(max(abs(command.left_permille), abs(command.right_permille)), 110)
+
+    def test_assist_cannot_sustain_one_wheel_and_session_disarms(self):
+        bridge = Mock(mcu_state=protocol.STATE_DISARMED)
+        bridge.arm.side_effect = lambda: setattr(bridge, "mcu_state", protocol.STATE_ARMED)
+        bridge.disarm.side_effect = lambda: setattr(bridge, "mcu_state", protocol.STATE_DISARMED) or True
+        state = SimpleNamespace(now=0, speed=WheelSpeeds(0, 0))
+
+        def drive(command):
+            return self.control.compute(command, state.speed, state.now)
+
+        session = MotionSession(bridge, drive=drive)
+        self.assertTrue(session.prepare())
+        command = Twist(0, -0.08)
+        session.update(command)
+        state.now = 200
+        state.speed = WheelSpeeds(0.014, 0)
+        self.assertLess(abs(session.update(command).right_permille), 104)
+        state.now = 400
+        with self.assertRaisesRegex(ValueError, "did not move both wheels"):
+            session.update(command)
+        self.assertFalse(session.active)
+        self.assertEqual(bridge.mcu_state, protocol.STATE_DISARMED)
+        bridge.stop.assert_called()
+        self.assertIsNone(session.update(command))
+
+    def test_stalled_straight_wheel_latches_a_failure(self):
+        command = Twist(-0.04)
+        self.control.compute(command, WheelSpeeds(-0.04, 0), 10)
+        with self.assertRaisesRegex(ValueError, "stalled"):
+            self.control.compute(command, WheelSpeeds(-0.04, 0), 660)

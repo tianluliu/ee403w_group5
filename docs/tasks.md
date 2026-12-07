@@ -67,7 +67,8 @@ After baseline metrics exist:
 - [ ] confirm exact motor part number
 - [x] confirm whether encoders exist
 - [x] enter initial wheel diameter, track width, encoder signs, and provisional LiDAR mount
-- [ ] measure outer footprint including tire-to-tire width and choose padding
+- [x] configure the measured axle-relative outline and 0.02 m padding
+- [ ] confirm complete tire and caster sweep coverage before geometry approval
 - [ ] confirm battery/regulator/Uno power arrangement
 - [x] confirm MDD10A PWM/DIR wiring and common ground
 - [ ] confirm hardware fuse/kill switch
@@ -90,9 +91,9 @@ After baseline metrics exist:
 - [ ] verify the published provisional `base_link -> laser` and physical forward alignment
 - [x] implement the physical `odom -> base_link` publisher
 - [x] verify initial encoder calibration, positive forward odometry, and `odom -> base_link` on the Pi
-- [ ] Measure the rigid axle-relative outline and caster sweep, then capture
-  loaded breakaway and stopping bounds in four directions using the geometry
-  calibration runbook.
+- [x] implement opt-in wheel feedback and a reusable supervised calibration batch
+- [ ] verify loaded breakaway, sustained speed and stopping bounds in four
+  directions with the feedback controller and the calibration runbook
 - [ ] Approve a measured profile and demonstrate a proactive detour, bounded
   retreat and turn, and STOP/DISARM in both recorded rear-obstacle layouts.
 - [ ] verify positive yaw on a hand-pushed counterclockwise turn

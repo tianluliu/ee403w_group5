@@ -13,6 +13,12 @@ evidence-approved geometry profile. Encoder recovery retries once after
 confirmed STOP in the existing deadline and requires fresh telemetry
 and velocity before drive can resume. The Pi startup interruption from
 experimental commit `12812d1` still needs an isolated supervised retest.
+The candidate uses the measured axle-relative outline and offers
+opt-in wheel-speed feedback. Prior loaded data exposed straight-line
+overshoot and a one-wheel stall in all three 0.08 rad/s clockwise attempts.
+The updated feedback controller, stopping envelope, and autonomous behavior
+remain to be validated on the rover. The persistent calibration batch records
+each authorized pulse and confirms STOP/DISARM before accepting its results.
 See [PHYSICAL_DEPLOYMENT.md](../PHYSICAL_DEPLOYMENT.md).
 
 ## Executive summary
@@ -153,10 +159,10 @@ Then tune exploration and compare against the baseline.
 
 ## Physical integration priority
 
-1. Verify positive yaw on a manual counterclockwise turn and check the provisional static LiDAR transform.
-2. Check the temporary footprint against the rover and verify the powered launch and STOP path.
-3. Rerun powered autonomous mapping and verify Nav2 can resume after a fresh zero without another ARM.
-4. Refine drive calibration and measure the final outer footprint.
+1. Confirm the LiDAR alignment, sensor coverage and complete caster envelope.
+2. Compare feedback to the Pi's open-loop evidence with a supervised loaded batch.
+3. Establish stopping bounds and complete STOP/watchdog checks before review and approval.
+4. Run one authorized autonomous mission with a disconnect operator and recording.
 
 Initial calibration uses a 0.045 m wheel radius, 0.3488 m wheel-center
 track, and 8,400 counts per output turn with forward encoder signs +1
@@ -166,9 +172,9 @@ Manual physical SLAM is provisionally validated by the team. The C1 scan
 stayed visible in the map frame, the map updated at about 0.500 Hz while
 rolling, and odometry published at about 30.3 Hz. The team reported no
 obvious TF or SLAM failure and clean Uno diagnostics. The controlled Nav2
-configuration now has a temporary 0.40 m square footprint with 0.02 m
+configuration used a temporary 0.40 m square footprint with 0.02 m
 padding, the Pololu #4756 nominal 76 RPM, and 0.08 m/s and 0.4 rad/s host
-limits. The team has confirmed that positive duty drives each wheel forward,
+limits at that stage. The team has confirmed that positive duty drives each wheel forward,
 so the tracked motor signs are +1/+1. The powered exploration launch
 requires explicit opt-in and prepares each validated Nav2 goal. Completion
 waits for an acknowledged STOP/DISARM. In the first powered trial the

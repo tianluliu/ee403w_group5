@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 from .recovery_geometry import AxleEnvelope
+from .wheel_feedback import FEEDBACK_PROFILE
 
 
 CHECKS = ("laser_targets_verified", "unobstructed_recovery_coverage_verified",
@@ -21,6 +22,7 @@ class ValidatedGeometry:
     reverse_stop_m: float
     left_stop_rad: float
     right_stop_rad: float
+    drive_control: str = "open-loop"
 
     @property
     def footprint(self):
@@ -67,4 +69,7 @@ class ValidatedGeometry:
             raise ValueError("Use a positive uncertainty margin and nonnegative stopping bounds")
         if any(v > math.pi for v in values[-2:]):
             raise ValueError("Measured stopping yaw exceeds the supported angular envelope")
-        return cls(AxleEnvelope(*values[:5]), *values[5:])
+        drive_control = data.get("drive_control", "open-loop")
+        if drive_control not in ("open-loop", FEEDBACK_PROFILE):
+            raise ValueError("Unknown geometry profile drive control")
+        return cls(AxleEnvelope(*values[:5]), *values[5:], drive_control)

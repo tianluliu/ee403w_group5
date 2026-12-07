@@ -59,7 +59,7 @@ class RepoConfigFileTests(unittest.TestCase):
         c = load_config(REAL)
         self.assertEqual(c.drivetrain.output_free_speed_rpm, 76)
         self.assertEqual((c.drivetrain.left_motor_sign, c.drivetrain.right_motor_sign), (1, 1))
-        self.assertEqual(c.body.footprint, ((0.2, 0.2), (0.2, -0.2), (-0.2, -0.2), (-0.2, 0.2)))
+        self.assertEqual(c.body.footprint, ((0.26, 0.19), (0.26, -0.19), (-0.06, -0.19), (-0.06, 0.19)))
         self.assertEqual(c.body.footprint_padding_m, 0.02)
         self.assertEqual((c.limits.max_linear_mps, c.limits.max_angular_rps), (0.05, 0.4))
         self.assertEqual(c.limits.max_duty_permille, 500)

@@ -18,7 +18,7 @@ motors_enabled = false
 [limits]                     # [PROPOSED] conservative bring-up limits
 max_linear_mps    = 0.05      # temporary physical non-contact validation cap
 max_angular_rps   = 0.4
-max_duty_permille = 500      # hard cap on open-loop PWM duty (1000 = 100 %)
+max_duty_permille = 500      # hard cap on commanded PWM duty (1000 = 100 %)
 cmd_period_ms     = 100      # host resends the drive command at this period
 cmd_ttl_ms        = 250      # Arduino zeroes motors if no fresh command within this time
 link_timeout_ms   = 500      # Arduino disarms if NO valid frame at all within this time
@@ -38,14 +38,13 @@ left_sign = 1               # forward raw delta +25046 over 3 turns
 right_sign = -1             # forward raw delta -25291 over 3 turns
 
 [body]
-# Provisional description: square plate ≈0.31 m long, body ≈0.152 m high.
-# Temporary controlled-test envelope centered at base_link. Verify all rigid
-# parts fit inside it before the floor test. Measure the final outline later.
+# Measured rigid-body extents from the driven axle. Loaded stopping,
+# caster sweep and sensor coverage still require deployment approval.
 footprint = [
-  [ 0.20,  0.20],
-  [ 0.20, -0.20],
-  [-0.20, -0.20],
-  [-0.20,  0.20],
+  [ 0.26,  0.19],
+  [ 0.26, -0.19],
+  [-0.06, -0.19],
+  [-0.06,  0.19],
 ]
 footprint_padding_m = 0.02
 # footprint_radius_m = ?    # circumscribed radius of chassis about base_link, measure

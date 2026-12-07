@@ -630,18 +630,20 @@ class SafetyBoundaryTests(unittest.TestCase):
 
 class PhysicalExploreLaunchTests(unittest.TestCase):
     def launch(self, args, config):
-        import math
         import json
         from dataclasses import astuple
         from types import SimpleNamespace
         from unittest.mock import Mock
 
+        from lidar_robot.recovery_geometry import AxleEnvelope
+
         filename = WS_SRC / "robot_bringup/launch/physical_explore.launch.py"
         tree = ast.parse(filename.read_text())
         tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
         namespace = {
-            "math": math, "json": json, "astuple": astuple,
+            "json": json, "astuple": astuple, "AxleEnvelope": AxleEnvelope,
             "ValidatedGeometry": Mock(),
+            "FEEDBACK_PROFILE": "wheel-feedback-v1",
             "os": SimpleNamespace(environ={}),
             "LaunchConfiguration": lambda name: SimpleNamespace(perform=lambda _: args[name]),
             "physical_config": Mock(side_effect=lambda _, motion: (
@@ -666,6 +668,23 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
             raise ValueError("enable_motion requires safety.motors_enabled")
         return "robot.toml"
 
+    def test_calibration_keeps_costmap_and_isolates_navigation_velocity(self):
+        from unittest.mock import Mock
+
+        path = WS_SRC / "robot_bringup/robot_bringup/physical.py"
+        definition = next(n for n in ast.parse(path.read_text()).body
+                          if isinstance(n, ast.FunctionDef) and n.name == "nav2_actions")
+        env = {"Node": Mock(side_effect=lambda **kwargs: kwargs)}
+        exec(compile(ast.Module(body=[definition], type_ignores=[]), str(path), "exec"), env)
+        actions = env["nav2_actions"]("physical.yaml", calibration=True)
+        self.assertEqual([entry["name"] for entry in actions[:-1]],
+                         ["controller_server", "velocity_smoother", "collision_monitor"])
+        self.assertEqual(actions[0]["remappings"], [("cmd_vel", "calibration_unused_cmd_vel")])
+        self.assertEqual(actions[1]["remappings"], [("cmd_vel", "cmd_vel_nav")])
+        self.assertEqual(actions[2]["remappings"], [])
+        self.assertEqual(actions[-1]["parameters"][0]["node_names"],
+                         ["controller_server", "velocity_smoother", "collision_monitor"])
+
     def test_preview_keeps_motors_off_and_omits_physical_services(self):
         from lidar_robot.config import load_config
 
@@ -679,6 +698,7 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
                                                physical_backup="false")
         params = env["Node"].call_args.kwargs["parameters"][0]
         self.assertFalse(params["autonomous"])
+        self.assertEqual(params["axle_frontier_geometry"], "[-0.06, 0.26, -0.19, 0.19, 0.02]")
         self.assertNotIn("prepare_motion_service", params)
         self.assertNotIn("stop_motion_service", params)
         self.assertNotIn("physical_nav_manager", params)
@@ -708,6 +728,7 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         env["os"].environ["EE403W_VALIDATED_GEOMETRY_FILE"] = "measured.json"
         envelope = AxleEnvelope(-0.06, 0.26, -0.19, 0.19, 0.02)
         env["ValidatedGeometry"].load.return_value.envelope = envelope
+        env["ValidatedGeometry"].load.return_value.drive_control = "open-loop"
         env["_exploration_actions"](None)
         env["include"].assert_called_once_with("robot_bringup", "physical_nav.launch.py",
                                                config_path="robot.toml", enable_motion="true",
@@ -726,6 +747,12 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         self.assertAlmostEqual(params["clearance_m"], envelope.clearance_radius)
         self.assertEqual(params["axle_frontier_geometry"], "[-0.06, 0.26, -0.19, 0.19, 0.02]")
         self.assertEqual(env["OnProcessExit"].call_count, 2)
+
+        env["os"].environ["EE403W_WHEEL_FEEDBACK"] = "1"
+        with self.assertRaisesRegex(ValueError, "stopping bounds for wheel-feedback-v1"):
+            env["_exploration_actions"](None)
+        env["ValidatedGeometry"].load.return_value.drive_control = env["FEEDBACK_PROFILE"]
+        env["_exploration_actions"](None)
 
 
 if __name__ == "__main__":

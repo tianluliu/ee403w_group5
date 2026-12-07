@@ -1,7 +1,6 @@
 """Physical exploration with separately gated powered autonomous operation."""
 
 import json
-import math
 from dataclasses import astuple
 
 from launch import LaunchDescription
@@ -11,6 +10,7 @@ from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+from lidar_robot.recovery_geometry import AxleEnvelope
 from robot_bringup.physical import (config_argument, include, motion_argument, navigation_geometry,
                                     physical_config)
 
@@ -23,13 +23,14 @@ def _exploration_actions(context):
         raise ValueError("powered exploration requires autonomous, enable_motion and manual_slam_validated")
     path, cfg = physical_config(context, motion=motion)
     cfg.require_complete("physical_navigation")
-    body = cfg.body
-    clearance = max(math.hypot(x, y) for x, y in body.footprint) + body.footprint_padding_m
     _, profile = navigation_geometry(cfg, use_profile=True, require_profile=autonomous)
-    parameters = {"autonomous": autonomous, "clearance_m": clearance, "use_sim_time": False}
     if profile:
-        parameters["clearance_m"] = profile.envelope.clearance_radius
-        parameters["axle_frontier_geometry"] = json.dumps(astuple(profile.envelope))
+        envelope = profile.envelope
+    else:
+        xs, ys = zip(*cfg.body.footprint)
+        envelope = AxleEnvelope(min(xs), max(xs), min(ys), max(ys), cfg.body.footprint_padding_m)
+    parameters = {"autonomous": autonomous, "clearance_m": envelope.clearance_radius,
+                  "axle_frontier_geometry": json.dumps(astuple(envelope)), "use_sim_time": False}
     if autonomous:
         parameters.update(decision_period_s=0.5, persistence_checks=2, settle_time_s=0.5,
                           failure_suppression_s=9.0,

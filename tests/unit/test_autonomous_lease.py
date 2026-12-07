@@ -10,7 +10,7 @@ from _bootstrap import REPO_ROOT
 from lidar_robot import protocol
 from lidar_robot.autonomous_lease import AutonomousLease
 from lidar_robot.bridge import BridgeError, EncoderTimeout
-from lidar_robot.kinematics import Twist
+from lidar_robot.kinematics import Twist, WheelSpeeds
 import test_physical_base
 
 
@@ -22,11 +22,11 @@ class AutonomousDriveTests(unittest.TestCase):
         cls = next(n for n in source.body if isinstance(n, ast.ClassDef))
         methods = {"_on_command", "_drive_tick", "_expire_autonomous_lease", "_current_command", "_clear_commands", "_invalidate_authorization",
                    "_on_keepalive", "_lease_valid", "_stop", "_revoke_autonomous", "_prepare", "_prepare_autonomous",
-                   "_poll", "_hold_for_encoder_timeout", "_latch_fault"}
+                   "_poll", "_hold_for_encoder_timeout", "_latch_fault", "_send_feedback_drive"}
         cls.body = [item for item in cls.body if (isinstance(item, ast.FunctionDef) and item.name in methods)
                     or (isinstance(item, ast.Assign) and item.targets[0].id == "ENCODER_RECOVERY_MS")]
         cls.bases = []
-        env = dict(Twist=Twist, String=SimpleNamespace, protocol=protocol, BridgeError=BridgeError, EncoderTimeout=EncoderTimeout, math=math)
+        env = dict(Twist=Twist, WheelSpeeds=WheelSpeeds, String=SimpleNamespace, protocol=protocol, BridgeError=BridgeError, EncoderTimeout=EncoderTimeout, math=math)
         exec(compile(ast.Module(body=[cls], type_ignores=[]), str(path), "exec"), env)
         self.base = env["PhysicalBase"]()
         base = self.base
@@ -192,6 +192,34 @@ class AutonomousDriveTests(unittest.TestCase):
         self.command(self.move)
         self.assertGreater(self.mcu.outputs[0], 0)
         self.assertEqual(self.arm_count(), 1)
+
+    def test_late_encoder_sample_stops_feedback_and_drops_cached_command(self):
+        self.base._wheel_feedback = Mock()
+        self.base._odometry = Mock()
+        self.base._publish_odom = Mock()
+        self.heartbeat()
+        self.command(self.move)
+        self.assertGreater(self.mcu.outputs[0], 0)
+
+        self.clock.advance(150)
+        self.heartbeat()
+        self.base._poll()
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        self.assertEqual([protocol.decode(frame).cmd for frame in self.link.write_log[-2:]],
+                         ["ENC", "STOP"])
+        self.assertIsNone(self.base._last_command)
+        self.base._wheel_feedback.reset.assert_called_once()
+        self.assertTrue(self.session.active)
+        self.assertIsNone(self.base._fault)
+
+    def test_feedback_drive_rejects_missing_and_stale_samples_before_duty(self):
+        self.base._wheel_feedback = Mock()
+        self.clock.advance(150)
+        for last_sample in (None, 0):
+            self.base._last_odom_ms = last_sample
+            with self.assertRaisesRegex(BridgeError, "stale"):
+                self.base._send_feedback_drive(self.move)
+        self.base._wheel_feedback.compute.assert_not_called()
 
     def test_immediate_retry_uses_remaining_budget_after_delayed_stop(self):
         self.heartbeat()

@@ -410,8 +410,10 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         pump(math.pi, lambda: commands and commands[-1].twist.linear.x < 0)
         self.assertAlmostEqual(backup._action[1].limits.distance_m, 0.10)
         result = shorter.get_result_async()
-        for progress in (0.025, 0.050, 0.075):
-            pose[0] = -progress
+        # Keep each synthetic pose update below the remaining 25 mm
+        # clearance, including when TF reaches the consumer before odometry.
+        for progress_mm in range(15, 91, 15):
+            pose[0] = -progress_mm / 1000
             pump(math.pi, lambda: commands and commands[-1].twist.linear.x < 0, min_cycles=3)
         pose[0] = -0.101
         pump(math.pi, lambda: result.done() and commands[-1].twist.linear.x == 0.0)
@@ -477,12 +479,27 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         navigate = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.addCleanup(navigate.destroy)
         self.assertTrue(navigate.wait_for_server(timeout_sec=5))
+
+        # Wait for fresh recovery inputs after navigator activation.
+        pump(
+            math.pi,
+            lambda: (
+                backup._pose(time.monotonic()) is not None
+                and bool(backup._clearance_points(time.monotonic()))
+                and backup._lease is not None
+                and backup._authorized(
+                    time.monotonic(), backup._lease[0]
+                )
+            ),
+            min_cycles=5
+        )
+
         sent = navigate.send_goal_async(NavigateToPose.Goal(pose=target))
         upstream.clear()
         pump(math.pi, sent.done)
         self.assertTrue(sent.result().accepted)
         result = sent.result().get_result_async()
-        pump(math.pi, result.done)
+        pump(math.pi, lambda: result.done() and upstream)
         self.assertEqual(result.result().status, GoalStatus.STATUS_ABORTED)
         self.assertEqual(result.result().result.error_code, BackUp.Result.COLLISION_AHEAD)
         self.assertTrue(upstream)

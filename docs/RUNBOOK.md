@@ -1304,23 +1304,8 @@ only for the explicitly authorized stages. No Uno reflash is required.
 
 #### Build and verify with motor power disconnected
 
-On the Pi after publishing this branch from the Mac:
-
-```bash
-cd ~/ee403w_group5
-git switch codex/physical-robot-integration
-git pull --ff-only origin codex/physical-robot-integration
-source /opt/ros/jazzy/setup.bash
-(cd ros2_ws && colcon build --symlink-install)
-source ros2_ws/install/setup.bash
-export LIDAR_ROBOT_ROOT="$PWD"
-export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
-./scripts/test.sh all
-git diff --check
-export RUN="$HOME/rover-runs/geometry-calibration-01"
-mkdir -p "$RUN" "$HOME/.config/ee403w"
-git rev-parse HEAD >"$RUN/commit.txt"
-```
+Use the [current transfer, build and test commands](../PHYSICAL_DEPLOYMENT.md#transfer-and-build).
+Keep the original Pi worktree and calibration files available for rollback.
 
 Use the same ROS environment and `RUN` in each terminal. Require zero test
 failures and zero skipped ROS tests on Jazzy. Reuse the 90 mm wheel diameter,
@@ -1360,90 +1345,13 @@ four targets only verify direction and approximate alignment. Hand-turn CCW
 and confirm positive odometry yaw. Finish the existing STOP/watchdog bench
 checks before connecting motor power. Stop the hardware launch with Ctrl-C.
 
-For loaded tests only, put the rover on the intended surface with a clear
-lane, a second operator at the power disconnect, and no exploration or Nav2
-goals. Start physical navigation without a deployed geometry profile:
-
-```bash
-unset EE403W_VALIDATED_GEOMETRY_FILE
-EE403W_PHYSICAL_MOTION_TRACE=1 ros2 launch robot_bringup physical_nav.launch.py \
-  config_path:="$HOME/.config/ee403w/robot-autonomous.toml" \
-  enable_motion:=true manual_slam_validated:=true 2>&1 | tee "$RUN/loaded.log"
-```
-
-Keep `ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'` ready.
-Use a fresh bag per pulse. Start the recorder and wait for subscriptions before
-issuing a command from another terminal:
-
-```bash
-ros2 bag record -o "$RUN/forward-01" --topics \
-  /cmd_vel_nav /cmd_vel_smoothed /cmd_vel /physical/motion_trace \
-  /physical/encoders /odom /scan /tf /tf_static /collision_monitor_state /rosout
-```
-
-```bash
-python3 scripts/calibrate_physical.py command forward 0.025 --seconds 1
-# Type AUTHORIZE after checking the lane and the disconnect operator.
-# Wait for STOP/DISARM acknowledgement and keep recording another second.
-# Stop the recorder with Ctrl-C before analyzing.
-python3 scripts/calibrate_physical.py pulse "$RUN/forward-01" forward | tee "$RUN/forward-01.json"
-```
-
-Repeat with `reverse`, `left` (CCW), and `right` (CW). Speeds are positive
-magnitudes in m/s for translation and rad/s for turns. Begin below the
-operating commands and use successive bounded pulses to bracket breakaway
-in both directions. Include at least the actual operating commands through
-the existing caps (+0.05/−0.04 m/s and ±0.4 rad/s), repeated at the intended
-surface, load and battery conditions. Include reverse at 0.020 m/s and turns
-at 0.08 rad/s to test the velocities possible after the existing slowdowns.
-Use Ctrl-C to cancel a pulse, invoke STOP, or use the physical disconnect.
-The CLI requires explicit authorization for each pulse, verifies the final
-publisher and monitor state, sends upstream velocities, and invokes
-STOP/DISARM when it exits.
-
-Successful pulse JSON includes breakaway wire duty, raw encoder deltas,
-signed velocity and yaw rate, wheel imbalance, command-to-ACK and
-command-to-motion latencies, stopping distance, and stopping yaw.
-The timing is based on sampled encoder feedback; stopping uses the
-bag receipt of the first final zero. Note tape-marked travel/yaw as an
-independent check. A no-motion pulse records the observed duties as an
-error and brackets breakaway. An interrupted command, missing ACK, inconsistent
-direction, missing stop tail, unexpected motion, or unconfirmed DISARM fails
-that trial. Compare stopping maxima and latency across repeat trials. Inspect
-the full bag and monitor state before interpreting a failure as breakaway.
-
-#### Draft, approve and verify one controlled autonomous run
-
-Stop the calibration launch before switching modes. Generate a local draft:
-
-```bash
-python3 scripts/calibrate_physical.py draft \
-  "$HOME/.config/ee403w/validated-geometry.json" \
-  "$RUN"/forward-*.json "$RUN"/reverse-*.json "$RUN"/left-*.json "$RUN"/right-*.json
-```
-
-Pass only successful pulse JSON. Answer with the measured axle-relative
-extents. The draft includes each observed maximum and prompts for a
-conservative bound above it. Include uncertainty for scan/TF age, encoder
-sampling, command/smoother delay, and caster and drivetrain variation. Keep
-separate CW and CCW bounds. Review the conservative stopping envelopes,
-confirm useful loaded motion at the slowed commands, and reference the
-trial IDs and benchmark output in `evidence`. The draft defaults every
-approval to false. Mark each flag only after its corresponding check passes:
-`laser_targets_verified`, `unobstructed_recovery_coverage_verified`,
-`loaded_stopping_verified`, `stop_and_watchdogs_verified`,
-`motor_free_pipeline_verified`, and finally `deployment_approved`.
-
-Run with the disconnect operator and an unobstructed starting position:
-
-```bash
-export EE403W_VALIDATED_GEOMETRY_FILE="$HOME/.config/ee403w/validated-geometry.json"
-export EE403W_PHYSICAL_MOTION_TRACE=1
-ros2 launch robot_bringup physical_explore.launch.py \
-  config_path:="$HOME/.config/ee403w/robot-autonomous.toml" \
-  enable_motion:=true manual_slam_validated:=true autonomous:=true \
-  2>&1 | tee "$RUN/autonomous.log"
-```
+For loaded tests and the approval sequence, use the
+[physical deployment workflow](../PHYSICAL_DEPLOYMENT.md#one-supervised-loaded-calibration-batch).
+The permanent batch verifies the command route and recorder before arming.
+Use only passing receipts from the intended drive controller when
+drafting bounds. Make each approval only after recording the corresponding
+check: LiDAR targets, usable recovery sensor coverage, loaded stops, STOP
+and watchdogs, and the motor-free pipeline.
 
 Start a recorder before launching autonomous mode, using the same ROS
 domain, and stop it after acknowledged STOP/DISARM:

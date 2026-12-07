@@ -202,6 +202,25 @@ class MotorBridge:
         except ValueError:
             self.stop()
             raise
+        return self._write_drive(cmd)
+
+    def send_drive(self, cmd: DriveCommand) -> DriveCommand:
+        """Send bounded duties using the same state, TTL and polarity checks."""
+        self._require_motors_enabled()
+        if self.mcu_state != protocol.STATE_ARMED:
+            raise NotArmedError("MCU is not known to be ARMED; call arm() first")
+        try:
+            if not self._transport.is_simulated:
+                self._cfg.require_complete("physical_drive")
+            if any(type(duty) is not int or abs(duty) > self._cfg.limits.max_duty_permille
+                   for duty in (cmd.left_permille, cmd.right_permille)):
+                raise ValueError("computed duties exceed the configured hard cap")
+        except ValueError:
+            self.stop()
+            raise
+        return self._write_drive(cmd)
+
+    def _write_drive(self, cmd: DriveCommand) -> DriveCommand:
         try:
             left, right = cmd.left_permille, cmd.right_permille
             if not self._transport.is_simulated:

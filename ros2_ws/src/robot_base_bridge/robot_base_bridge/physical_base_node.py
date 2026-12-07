@@ -22,10 +22,11 @@ from lidar_robot.autonomous_lease import AutonomousLease
 from lidar_robot.bridge import BridgeError, EncoderTimeout, MotorBridge
 from lidar_robot.clock import SystemClock
 from lidar_robot.config import load_config
-from lidar_robot.kinematics import Twist
+from lidar_robot.kinematics import Twist, WheelSpeeds
 from lidar_robot.motion_session import MotionSession
 from lidar_robot.odometry import EncoderOdometry
 from lidar_robot.transport import SerialTransport
+from lidar_robot.wheel_feedback import FEEDBACK_PROFILE, WheelFeedback
 
 
 class PhysicalBase(Node):
@@ -97,7 +98,10 @@ class PhysicalBase(Node):
 
         transport = SerialTransport(cfg.serial.arduino_port, baud=cfg.serial.arduino_baud)
         self._bridge = MotorBridge(transport, cfg, self._bridge_clock, poll_ms=2)
-        self._session = MotionSession(self._bridge)
+        self._wheel_feedback = (WheelFeedback(cfg) if self._motion
+                                and os.environ.get("EE403W_WHEEL_FEEDBACK") == "1" else None)
+        self._session = MotionSession(
+            self._bridge, drive=self._send_feedback_drive if self._wheel_feedback else None)
         try:
             info = self._bridge.connect()
             if not self._session.inhibit():
@@ -141,7 +145,19 @@ class PhysicalBase(Node):
             return twist
         return None
 
+    def _send_feedback_drive(self, command):
+        now = self._bridge_clock.now_ms()
+        if command != Twist() and (self._last_odom_ms is None or
+                                   now - self._last_odom_ms >= self.ENCODER_RECOVERY_MS):
+            raise BridgeError("wheel feedback encoder sample is stale")
+        pose = self._odometry.pose
+        drive = self._wheel_feedback.compute(command, WheelSpeeds(pose.left_mps, pose.right_mps), now)
+        return self._bridge.send_drive(drive)
+
     def _clear_commands(self):
+        feedback = getattr(self, "_wheel_feedback", None)
+        if feedback is not None:
+            feedback.reset()
         self._last_command = None
         self._last_drive = None
         self._fresh_after_ns = self.get_clock().now().nanoseconds
@@ -240,6 +256,14 @@ class PhysicalBase(Node):
                 raise BridgeError("unexpected armed Uno outside a physical motion session")
             if self._session.active and sample.state == protocol.STATE_DISARMED:
                 raise BridgeError("Uno unexpectedly DISARMED during motion (check watchdog/link)")
+            feedback = getattr(self, "_wheel_feedback", None)
+            gap_hold = bool(feedback and self._session.active and self._last_odom_ms is not None
+                            and now - self._last_odom_ms >= self.ENCODER_RECOVERY_MS)
+            if gap_hold:
+                self._clear_commands()
+                if not self._bridge.stop(attempts=1) or self._bridge.mcu_state != protocol.STATE_ARMED:
+                    raise BridgeError("encoder sample gap STOP was not confirmed")
+                self.get_logger().warning("Encoder sample gap; waiting for fresh velocity after STOP")
             pose = None
             if self._odometry is not None:
                 pose = self._odometry.update(sample, now)
@@ -254,6 +278,9 @@ class PhysicalBase(Node):
                 self._clear_commands()
                 self._encoder_hold_since_ms = None
                 self.get_logger().info("ENC telemetry recovered; waiting for fresh velocity")
+                self._expire_autonomous_lease(now)
+                return
+            if gap_hold:
                 self._expire_autonomous_lease(now)
                 return
             drive = None
@@ -325,11 +352,15 @@ class PhysicalBase(Node):
             return drive
         return None
 
+    def _drive_control_name(self):
+        return FEEDBACK_PROFILE if getattr(self, "_wheel_feedback", None) is not None else "open-loop"
+
     def _publish_motion_trace(self, encoder_stamp_ns, pose, drive):
         last = self._last_command
         self._motion_trace.publish(String(data=json.dumps({
             "encoder_stamp_ns": encoder_stamp_ns,
             "trace_stamp_ns": self.get_clock().now().nanoseconds,
+            "drive_control": self._drive_control_name(),
             "encoder": asdict(self._sample),
             "odometry": asdict(pose) if pose is not None else None,
             "acknowledged_drive": asdict(drive) if drive is not None else None,
@@ -412,6 +443,7 @@ class PhysicalBase(Node):
             "serial_statistics": asdict(self._bridge.stats),
             "serial_last_error": self._bridge.last_error,
             "motion_enabled": self._motion,
+            "drive_control": self._drive_control_name(),
             "motion_session_active": self._session.active,
             "operator_hold": self._operator_hold,
             "error": self._fault,

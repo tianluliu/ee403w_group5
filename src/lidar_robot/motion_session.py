@@ -8,8 +8,9 @@ from .kinematics import DriveCommand, Twist
 
 
 class MotionSession:
-    def __init__(self, bridge):
+    def __init__(self, bridge, *, drive=None):
         self.bridge = bridge
+        self._drive = drive
         self.ready = False
         self.active = False
 
@@ -45,7 +46,7 @@ class MotionSession:
                     self.inhibit()
                     return None
                 command = Twist()
-            drive = self.bridge.send_twist(command)
+            drive = (self._drive or self.bridge.send_twist)(command)
             if self.bridge.mcu_state != protocol.STATE_ARMED:
                 self.inhibit()
                 return None

@@ -274,7 +274,8 @@ collision_monitor:
         theta_min: -0.4
         theta_max: 0.4
       backward:
-        points: "[[0.24, 0.40], [0.24, -0.40], [-0.45, -0.40], [-0.45, 0.40]]"
+        # Keep the rear coverage and include the padded +0.26 m front extent.
+        points: "[[0.28, 0.40], [0.28, -0.40], [-0.45, -0.40], [-0.45, 0.40]]"
         linear_min: -0.04
         linear_max: -0.0005
         theta_min: -0.4
@@ -364,7 +365,7 @@ collision_monitor:
         theta_min: -0.4
         theta_max: -0.001
       backward:
-        points: "[[0.24, 0.50], [0.24, -0.50], [-0.65, -0.50], [-0.65, 0.50]]"
+        points: "[[0.28, 0.50], [0.28, -0.50], [-0.65, -0.50], [-0.65, 0.50]]"
         linear_min: -0.04
         linear_max: -0.0005
         theta_min: -0.4

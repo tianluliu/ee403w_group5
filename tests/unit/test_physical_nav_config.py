@@ -67,7 +67,7 @@ class PhysicalNavConfigTests(unittest.TestCase):
             (-1.0, 1.0, -3.2, 3.2),
         ]
         stop_shapes = [(0.45, -0.45, 0.45), (0.45, -0.45, 0.45),
-                       (0.45, -0.24, 0.40), (0.24, -0.45, 0.40),
+                       (0.45, -0.24, 0.40), (0.28, -0.45, 0.40),
                        (0.35, -0.35, 0.35), (0.45, -0.45, 0.45)]
         slow_shapes = [(0.55, -0.55, 0.55), (0.55, -0.55, 0.55),
                        (0.65, -0.24, 0.50), (0.0, 0.0, 0.0),
@@ -127,7 +127,7 @@ class PhysicalNavConfigTests(unittest.TestCase):
         for name in ("rotate_left", "rotate_right", "backward", "fallback"):
             block = reverse_subzones[name]
             points = json.loads(re.search(r'^        points: "(.*)"$', block, re.M)[1])
-            expected = [[0.24, 0.50], [0.24, -0.50], [-0.65, -0.50], [-0.65, 0.50]]
+            expected = [[0.28, 0.50], [0.28, -0.50], [-0.65, -0.50], [-0.65, 0.50]]
             self.assertEqual(points, expected if name == "backward" else [[0.0, 0.0]] * 4)
             reverse_limits.append(tuple(float(re.search(rf"^        {key}: (\S+)$", block, re.M)[1])
                                         for key in ("linear_min", "linear_max", "theta_min", "theta_max")))

@@ -16,6 +16,7 @@ from launch_ros.substitutions import FindPackageShare
 
 from lidar_robot.config import IncompleteHardwareConfig, load_config
 from lidar_robot.validated_geometry import ValidatedGeometry
+from lidar_robot.wheel_feedback import FEEDBACK_PROFILE
 
 
 def root_path():
@@ -105,6 +106,16 @@ def navigation_geometry(cfg, *, use_profile, require_profile=False):
         return "", None
 
     profile = ValidatedGeometry.load(path)
+    if require_profile:
+        drive_control = FEEDBACK_PROFILE if os.environ.get("EE403W_WHEEL_FEEDBACK") == "1" else "open-loop"
+        if profile.drive_control != drive_control:
+            raise ValueError(f"Powered navigation requires measured stopping bounds for {drive_control}")
+    envelope = profile.envelope
+    xs, ys = zip(*cfg.body.footprint)
+    if (envelope.front < max(xs) or envelope.rear > min(xs)
+            or envelope.left < max(ys) or envelope.right > min(ys)
+            or envelope.margin < cfg.body.footprint_padding_m):
+        raise ValueError("Approved profile must cover the configured padded body")
     half_track = cfg.drivetrain.track_width_m / 2
     if not profile.envelope.right < -half_track < half_track < profile.envelope.left:
         raise ValueError("Measured envelope must extend outside both driven wheel centres")
@@ -116,11 +127,16 @@ def navigation_actions(context):
     if motion and LaunchConfiguration("manual_slam_validated").perform(context) != "true":
         raise ValueError("validate controlled movement and manual SLAM before enabling Nav2 motion")
     backup = LaunchConfiguration("physical_backup").perform(context) == "true"
+    calibration = LaunchConfiguration("calibration_only").perform(context) == "true"
+    if calibration and (not motion or backup):
+        raise ValueError("calibration_only requires supervised motion without recovery servers")
     if backup and not motion:
         raise ValueError("physical_backup requires the powered physical launch")
     path, cfg = physical_config(context, motion=motion)
     cfg.require_complete("physical_navigation")
-    profile_path, profile = navigation_geometry(cfg, use_profile=backup or not motion)
+    feedback_backup = backup and os.environ.get("EE403W_WHEEL_FEEDBACK") == "1"
+    profile_path, profile = navigation_geometry(cfg, use_profile=backup or not motion,
+                                               require_profile=feedback_backup)
     # RewrittenYaml applies each leaf to both physical costmaps. Footprint needs
     # to remain a ROS string containing the polygon serialization.
     from nav2_common.launch import RewrittenYaml
@@ -155,7 +171,7 @@ def navigation_actions(context):
         tree_path, backup_actions = physical_backup_actions(profile_path, stop_polygons=stop_polygons)
         actions.extend(backup_actions)
     return actions + nav2_actions(parameters, autostart=autostart, tree_path=tree_path,
-                                  geometry_aware=bool(profile))
+                                  geometry_aware=bool(profile), calibration=calibration)
 
 
 def rewrite_backup_tree(tree, *, geometry_aware=False):
@@ -227,18 +243,24 @@ def physical_backup_actions(profile_path="", *, stop_polygons=None):
     ]
 
 
-def nav2_actions(parameters, *, autostart=True, tree_path=None, geometry_aware=False):
+def nav2_actions(parameters, *, autostart=True, tree_path=None, geometry_aware=False, calibration=False):
     # Only launch the navigation servers that have a defined route through
     # velocity smoothing and collision monitoring. There are no docking clients.
+    nav_output = "calibration_unused_cmd_vel" if calibration else "cmd_vel_nav"
     servers = (
-        ("nav2_controller", "controller_server", [("cmd_vel", "cmd_vel_nav")]),
+        ("nav2_controller", "controller_server", [("cmd_vel", nav_output)]),
         ("nav2_smoother", "smoother_server", []),
         ("nav2_planner", "planner_server", []),
-        ("nav2_behaviors", "behavior_server", [("cmd_vel", "cmd_vel_nav")]),
+        ("nav2_behaviors", "behavior_server", [("cmd_vel", nav_output)]),
         ("nav2_bt_navigator", "bt_navigator", []),
         ("nav2_velocity_smoother", "velocity_smoother", [("cmd_vel", "cmd_vel_nav")]),
         ("nav2_collision_monitor", "collision_monitor", []),
     )
+    if calibration:
+        # Keep the local costmap publishing the FootprintApproach polygon.
+        # Omit goal dispatch, planning and recovery during supervised pulses.
+        needed = {"controller_server", "velocity_smoother", "collision_monitor"}
+        servers = tuple(server for server in servers if server[1] in needed)
     navigator = {"default_nav_to_pose_bt_xml": tree_path}
     if geometry_aware:
         navigator["error_code_names"] = ["compute_path_error_code", "follow_path_error_code", "backup_code_id"]
