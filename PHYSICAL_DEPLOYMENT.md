@@ -189,3 +189,20 @@ The physical branch keeps the existing NavFn/RPP speed limits, bounded
 recovery choices, independent Collision Monitor and STOP/DISARM path.
 The simulator-only sensor delay, truth, recovery adapter and scan buffer
 remain on the simulation branch.
+
+The tested physical implementation is `0e1700c`. The Mac unit suite
+and local Ubuntu ARM64 Jazzy suite passed 461 unit tests and all 16
+integration tests. The tests cover the quiet ENC miss, verified STOP,
+immediate bounded retry, expired retry, corrupt response, invalid
+odometry and loss of authorization. The approved-geometry requirement,
+frontier fallback and fresh-map completion also have automated checks.
+No Pi device or powered hardware was used.
+
+The transferred explorer ran on the accepted simulator as a separate
+narrow-corridor regression. It completed in 521 s with 17,191 of 17,191
+independent reachable cells mapped, zero contacts, 4.91 cm wall error
+p95 and a stationary stop. It used explorer source `468f6e4` with the
+accepted `40f4990` simulator. Later explorer code preserves optional TF
+diagnostic timing and leaves ordinary decision behavior unchanged.
+The replay maps, regression bag and software test logs are preserved in
+the Mac simulation workspace under `data/benchmarks`.
