@@ -624,6 +624,15 @@ def _disk_offsets(radius_m, resolution_m, tolerance_m=0.0):
                  if math.hypot(dx, dy) * resolution_m <= radius_m + tolerance_m)
 
 
+def clear_frontier_start(grid, cell, clearance_m):
+    """Check whether a frontier flood-fill can start from the estimated axle."""
+    if not grid.in_bounds(*cell) or not grid.is_free(*cell):
+        return False
+    cx, cy = cell
+    return not any(grid.in_bounds(cx + dx, cy + dy) and grid.is_obstacle(cx + dx, cy + dy)
+                   for dx, dy in _disk_offsets(clearance_m, grid.resolution_m, 1e-12))
+
+
 def _physical_blocked(grid, clearance_m):
     if clearance_m < 0.0:
         raise ValueError("clearance_m must be non-negative")

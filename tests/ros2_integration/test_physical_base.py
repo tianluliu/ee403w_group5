@@ -117,6 +117,15 @@ class PhysicalBaseWiringTests(unittest.TestCase):
         self.assertEqual(arm_count(), 1)
         self.assertGreater(mcu.outputs[0], 0)
 
+        link.drop_replies = 1
+        command(0.05)
+        self.assertEqual([protocol.decode(frame).cmd for frame in link.write_log[-3:]],
+                         ["ENC", "STOP", "ENC"])
+        self.assertEqual(mcu.outputs, (0, 0))
+        self.assertIsNone(base._last_command)
+        self.assertIsNone(base._fault)
+        self.assertEqual(arm_count(), 1)
+
         command(0.0)  # Brakes even before the next periodic drive refresh.
         self.assertEqual(mcu.outputs, (0, 0))
         self.assertTrue(base._session.active)

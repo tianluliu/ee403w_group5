@@ -97,6 +97,20 @@ def hardware_actions(context):
     return actions
 
 
+def navigation_geometry(cfg, *, use_profile, require_profile=False):
+    path = os.environ.get("EE403W_VALIDATED_GEOMETRY_FILE", "") if use_profile else ""
+    if not path:
+        if require_profile:
+            raise ValueError("powered exploration requires EE403W_VALIDATED_GEOMETRY_FILE")
+        return "", None
+
+    profile = ValidatedGeometry.load(path)
+    half_track = cfg.drivetrain.track_width_m / 2
+    if not profile.envelope.right < -half_track < half_track < profile.envelope.left:
+        raise ValueError("Measured envelope must extend outside both driven wheel centres")
+    return path, profile
+
+
 def navigation_actions(context):
     motion = LaunchConfiguration("enable_motion").perform(context) == "true"
     if motion and LaunchConfiguration("manual_slam_validated").perform(context) != "true":
@@ -106,8 +120,7 @@ def navigation_actions(context):
         raise ValueError("physical_backup requires the powered physical launch")
     path, cfg = physical_config(context, motion=motion)
     cfg.require_complete("physical_navigation")
-    profile_path = os.environ.get("EE403W_VALIDATED_GEOMETRY_FILE", "") if backup else ""
-    profile = ValidatedGeometry.load(profile_path) if profile_path else None
+    profile_path, profile = navigation_geometry(cfg, use_profile=backup or not motion)
     # RewrittenYaml applies each leaf to both physical costmaps. Footprint needs
     # to remain a ROS string containing the polygon serialization.
     from nav2_common.launch import RewrittenYaml
@@ -119,9 +132,6 @@ def navigation_actions(context):
     stop_polygons = {}
     if profile:
         import yaml
-        half_track = cfg.drivetrain.track_width_m / 2
-        if not profile.envelope.right < -half_track < half_track < profile.envelope.left:
-            raise ValueError("Measured envelope must extend outside both driven wheel centres")
         config = yaml.safe_load(source_file.read_text())
         stop = config["collision_monitor"]["ros__parameters"]["VelocityPolygonHardStop"]
         stop_polygons = profile.hard_stop_polygons(stop)

@@ -178,39 +178,55 @@ class AutonomousDriveTests(unittest.TestCase):
         self.link.drop_replies = 1
         self.base._poll()
         self.assertEqual(self.mcu.outputs, (0, 0))
-        self.assertIsNotNone(self.base._encoder_hold_since_ms)
         self.assertTrue(self.session.active)
         self.assertTrue(self.base._lease_valid())
         self.assertEqual(self.base._encoder_request_ms, 50)
-        self.assertEqual(self.base._publish_odom.call_count, 1)
-
-        self.clock.advance(33)
-        stamp = self.base.get_clock().now().nanoseconds
-        sec, nanosec = divmod(stamp, 1_000_000_000)
-        self.base._on_command(SimpleNamespace(
-            header=SimpleNamespace(stamp=SimpleNamespace(sec=sec, nanosec=nanosec), frame_id="base_link"),
-            twist=SimpleNamespace(linear=SimpleNamespace(x=0.03, y=0.0, z=0.0),
-                                  angular=SimpleNamespace(x=0.0, y=0.0, z=0.0)),
-        ))
-        self.assertIsNone(self.base._last_command)
-        self.base._poll()
         self.assertEqual(self.base._publish_odom.call_count, 2)
         self.assertIsNone(self.base._encoder_hold_since_ms)
         self.assertIsNone(self.base._last_command)
-        self.assertEqual(self.mcu.outputs, (0, 0))
         self.base._fault_pub.publish.assert_not_called()
+        self.assertEqual([protocol.decode(frame).cmd for frame in self.link.write_log[-3:]],
+                         ["ENC", "STOP", "ENC"])
 
         self.clock.advance(100)
         self.command(self.move)
         self.assertGreater(self.mcu.outputs[0], 0)
         self.assertEqual(self.arm_count(), 1)
 
+    def test_immediate_retry_uses_remaining_budget_after_delayed_stop(self):
+        self.heartbeat()
+        self.command(self.move)
+        write = self.link.write
+
+        def delay_stop(packet):
+            if protocol.decode(packet).cmd == "STOP":
+                self.clock.advance(80)
+            write(packet)
+
+        self.link.write = delay_stop
+        self.link.drop_replies = 1
+        started = self.clock.now_ms()
+        self.base._poll()
+        elapsed = self.clock.now_ms() - started
+        self.assertEqual(elapsed, 130)
+        self.assertGreaterEqual(elapsed + 33, self.base.ENCODER_RECOVERY_MS)
+        self.assertIsNone(self.base._fault)
+        self.assertIsNone(self.base._last_command)
+        self.assertEqual(self.mcu.outputs, (0, 0))
+        self.assertTrue(self.session.active)
+        self.assertEqual([protocol.decode(frame).cmd for frame in self.link.write_log[-3:]],
+                         ["ENC", "STOP", "ENC"])
+
     def test_second_encoder_timeout_hard_latches(self):
         self.heartbeat()
         self.command(self.move)
-        for _ in range(2):
-            self.link.drop_replies = 1
-            self.base._poll()
+        write = self.link.write
+        def drop_only_encoder(packet):
+            if protocol.decode(packet).cmd == "ENC":
+                self.link.drop_replies = 1
+            write(packet)
+        self.link.write = drop_only_encoder
+        self.base._poll()
         self.assertIn("consecutive ENC", self.base._fault)
         self.assertEqual(self.mcu.state, protocol.STATE_DISARMED)
         self.assertEqual(self.mcu.outputs, (0, 0))
@@ -223,8 +239,12 @@ class AutonomousDriveTests(unittest.TestCase):
         self.heartbeat()
         self.command(self.move)
         self.link.drop_replies = 1
-        self.base._poll()
-        self.clock.advance(100)
+        read = self.link.read
+        def late_retry_reply():
+            if [protocol.decode(frame).cmd for frame in self.link.write_log[-2:]] == ["STOP", "ENC"]:
+                self.clock.advance(100)
+            return read()
+        self.link.read = late_retry_reply
         self.base._poll()
         self.assertIn("ENC recovery exceeded", self.base._fault)
         self.assertEqual(self.mcu.state, protocol.STATE_DISARMED)

@@ -631,6 +631,8 @@ class SafetyBoundaryTests(unittest.TestCase):
 class PhysicalExploreLaunchTests(unittest.TestCase):
     def launch(self, args, config):
         import math
+        import json
+        from dataclasses import astuple
         from types import SimpleNamespace
         from unittest.mock import Mock
 
@@ -638,7 +640,8 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         tree = ast.parse(filename.read_text())
         tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
         namespace = {
-            "math": math,
+            "math": math, "json": json, "astuple": astuple,
+            "ValidatedGeometry": Mock(),
             "os": SimpleNamespace(environ={}),
             "LaunchConfiguration": lambda name: SimpleNamespace(perform=lambda _: args[name]),
             "physical_config": Mock(side_effect=lambda _, motion: (
@@ -650,6 +653,10 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
             "EmitEvent": Mock(),
             "Shutdown": Mock(),
         }
+        physical = WS_SRC / "robot_bringup/robot_bringup/physical.py"
+        geometry = next(n for n in ast.parse(physical.read_text()).body
+                        if isinstance(n, ast.FunctionDef) and n.name == "navigation_geometry")
+        tree.body.insert(0, geometry)
         exec(compile(tree, str(filename), "exec"), namespace)
         return namespace
 
@@ -680,6 +687,7 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
     def test_powered_exploration_requires_all_opt_ins_and_routes_through_nav(self):
         from dataclasses import replace
         from lidar_robot.config import load_config
+        from lidar_robot.recovery_geometry import AxleEnvelope
 
         config = load_config(REPO_ROOT / "config/robot.toml")
         enabled = replace(config, safety=replace(config.safety, motors_enabled=True))
@@ -695,6 +703,11 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
             env["_exploration_actions"](None)
 
         env = self.launch(args, enabled)
+        with self.assertRaisesRegex(ValueError, "requires EE403W_VALIDATED_GEOMETRY_FILE"):
+            env["_exploration_actions"](None)
+        env["os"].environ["EE403W_VALIDATED_GEOMETRY_FILE"] = "measured.json"
+        envelope = AxleEnvelope(-0.06, 0.26, -0.19, 0.19, 0.02)
+        env["ValidatedGeometry"].load.return_value.envelope = envelope
         env["_exploration_actions"](None)
         env["include"].assert_called_once_with("robot_bringup", "physical_nav.launch.py",
                                                config_path="robot.toml", enable_motion="true",
@@ -710,7 +723,8 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         self.assertEqual(params["readiness_topic"], "/physical/timing")
         self.assertEqual(params["revoke_motion_service"], "/physical_base/revoke_autonomous_motion")
         self.assertEqual(env["Node"].call_args.kwargs["executable"], "physical_readiness_node")
-        self.assertAlmostEqual(params["clearance_m"], 0.302842712)
+        self.assertAlmostEqual(params["clearance_m"], envelope.clearance_radius)
+        self.assertEqual(params["axle_frontier_geometry"], "[-0.06, 0.26, -0.19, 0.19, 0.02]")
         self.assertEqual(env["OnProcessExit"].call_count, 2)
 
 

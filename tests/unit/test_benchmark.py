@@ -73,7 +73,9 @@ class SupervisorObservationTests(unittest.TestCase):
         path = REPO_ROOT / 'ros2_ws/src/robot_explorer/robot_explorer/explorer_node.py'
         tree = ast.parse(path.read_text())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef))
-        selected = {"_handle_no_usable_frontiers", "_observe", "finish_benchmark", "_set_state", "_evaluate_timed", "_publish_completion",
+        selected = {"_handle_no_usable_frontiers", "_confirm_completion_sample",
+                    "_usable_frontiers", "_frontier_choices", "_frontier_stage",
+                    "_observe", "finish_benchmark", "_set_state", "_evaluate_timed", "_publish_completion",
                     "_on_path_result", "_request_motion", "_poll_motion_request",
                     "_on_motion_prepared", "_on_completion_stop", "_revoke_prepared_motion",
                     "_physical_graph_ready", "_physical_blockers", "_evaluate", "_start_navigation",
@@ -89,8 +91,10 @@ class SupervisorObservationTests(unittest.TestCase):
                             names=[ast.alias(name='annotations')], level=0), cls], type_ignores=[])
         ast.fix_missing_locations(module)
         import math
+        from lidar_robot.exploration import clear_frontier_start
         from lidar_robot.recovery_geometry import meaningful_displacement
         namespace = {"meaningful_displacement": meaningful_displacement, "time": time, "math": math, "Bool": SimpleNamespace,
+                     "clear_frontier_start": clear_frontier_start,
                      "Trigger": SimpleNamespace(Request=SimpleNamespace), "String": SimpleNamespace,
                      "GoalStatus": SimpleNamespace(STATUS_SUCCEEDED=4),
                      "BackUp": SimpleNamespace(Result=SimpleNamespace(
@@ -100,6 +104,7 @@ class SupervisorObservationTests(unittest.TestCase):
         exec(compile(module, str(path), 'exec'), namespace)
         node = namespace['ExplorerNode']()
         node._benchmark = None
+        node._axle_frontier_geometry = None
         node._evaluation_pub = None
         node._last_completion_sample = None
         node._candidate_first_seen_ns = None
@@ -125,6 +130,8 @@ class SupervisorObservationTests(unittest.TestCase):
         node.get_logger = Mock(return_value=Mock())
         node._suppressed = []
         node._completion_count = 0
+        node._completion_map_stamp = None
+        node._clearance_m = 0.18
         node._completion_checks = 5
         node._completion_max_known_growth_cells = 5
         node._last_known_count = None
@@ -132,6 +139,33 @@ class SupervisorObservationTests(unittest.TestCase):
         node._state = 'SEARCHING'
         node._complete_pub = Mock()
         return node
+
+    def test_suppressed_circular_goal_falls_back_without_hiding_unresolved_frontiers(self):
+        from unittest.mock import Mock, patch
+
+        node = self.node()
+        node._ranked_to_pose = lambda _, item: item
+        node._is_suppressed = lambda pose: pose == "failed"
+        node._axle_frontier_geometry = object()
+        node._min_cluster_size = 5
+        node._standoff_m = 0.2
+        node._information_radius_m = 0.5
+        fallback = Mock(return_value=(("axle cluster",), ("failed", "alternate")))
+        with patch.dict(node._frontier_choices.__func__.__globals__, evaluate_axle_frontiers=fallback):
+            args = (None, object(), (0, 0), (0, 0), 0.0, ("circular cluster",))
+            clusters, usable = node._frontier_choices(*args, ("failed",))
+            self.assertEqual(clusters, ("axle cluster",))
+            self.assertEqual(usable, [("alternate", "alternate")])
+
+            fallback.return_value = (), ()
+            clusters, usable = node._frontier_choices(*args, ("failed",))
+            self.assertEqual(clusters, ("circular cluster",))
+            self.assertEqual(usable, [])
+
+            fallback.reset_mock()
+            clusters, usable = node._frontier_choices(*args, ("primary",))
+            self.assertEqual(usable, [("primary", "primary")])
+            fallback.assert_not_called()
 
     def test_clusters_and_suppression_block_completion(self):
         node = self.node()
@@ -143,6 +177,26 @@ class SupervisorObservationTests(unittest.TestCase):
             node._handle_no_usable_frontiers(0, 100)
         self.assertEqual(node._state, 'SEARCHING')
         node._complete_pub.publish.assert_not_called()
+
+    def test_completion_requires_clear_localization_and_fresh_distinct_map_samples(self):
+        from lidar_robot.exploration import GridMap
+
+        node = self.node()
+        node._completion_checks = 2
+        blocked = GridMap(3, 1, (100, 0, 0))
+        clear = GridMap(3, 1, (0, 0, 0))
+        fresh_tf = 990_000_000
+        for stamp in (1, 2, 3):
+            node._confirm_completion_sample(blocked, (1, 0), stamp, fresh_tf, 3)
+        self.assertEqual(node._completion_count, 0)
+        node._confirm_completion_sample(clear, (1, 0), 4, fresh_tf, 3)
+        node._confirm_completion_sample(clear, (1, 0), 4, fresh_tf, 3)
+        self.assertEqual(node._completion_count, 1)
+        node._confirm_completion_sample(clear, (1, 0), 5, 200_000_000, 3)
+        self.assertEqual(node._completion_count, 0)
+        node._confirm_completion_sample(clear, (1, 0), 5, fresh_tf, 3)
+        node._confirm_completion_sample(clear, (1, 0), 6, fresh_tf, 3)
+        self.assertEqual(node._state, node.COMPLETE)
 
     def test_completion_still_requires_stable_checks_and_writes_summary(self):
         from unittest.mock import Mock

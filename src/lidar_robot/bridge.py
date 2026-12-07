@@ -237,12 +237,12 @@ class MotorBridge:
         except ValueError as exc:
             raise ProtocolMismatch(f"non-numeric STAT field: {reply.fields}") from exc
 
-    def read_encoders(self) -> EncoderSnapshot:
+    def read_encoders(self, *, deadline_ms: int | None = None) -> EncoderSnapshot:
         if self.info is None or not self.info.caps & protocol.CAP_ENCODER_SNAPSHOT:
             raise ProtocolMismatch("MCU lacks ENC telemetry; flash the current Uno sketch")
         errors_before = (self.stats.bad_frames, self.stats.bad_frame_naks)
         try:
-            reply = self._request("ENC")
+            reply = self._request("ENC", deadline_ms=deadline_ms)
         except ReplyTimeout as exc:
             if errors_before != (self.stats.bad_frames, self.stats.bad_frame_naks):
                 raise ProtocolMismatch("corrupt serial data during ENC") from exc
@@ -291,11 +291,14 @@ class MotorBridge:
             raise TransportDown(str(exc)) from exc
         self._asm = protocol.FrameAssembler()
 
-    def _request(self, cmd: str, *fields: object, attempts: int = 1) -> protocol.Frame:
+    def _request(self, cmd: str, *fields: object, attempts: int = 1,
+                 deadline_ms: int | None = None) -> protocol.Frame:
         for _ in range(attempts):
             seq = self._take_seq()
             packet = protocol.encode(cmd, seq, *fields)
             started = self._clock.now_ms()
+            if deadline_ms is not None and started >= deadline_ms:
+                break
             try:
                 try:
                     self._transport.write(packet)
@@ -304,7 +307,7 @@ class MotorBridge:
                     self.stats.last_write_ms = elapsed
                     self.stats.max_write_ms = max(self.stats.max_write_ms, elapsed)
                 self.stats.tx_frames += 1
-                reply = self._await_reply(seq)
+                reply = self._await_reply(seq, deadline_ms=deadline_ms)
             except TransportError as exc:
                 self.last_error = str(exc)
                 raise TransportDown(str(exc)) from exc
@@ -318,10 +321,10 @@ class MotorBridge:
         self.last_error = f"no valid reply to {cmd}"
         raise ReplyTimeout(f"no valid reply to {cmd} after {attempts} attempt(s)")
 
-    def _await_reply(self, seq: int) -> Optional[protocol.Frame]:
+    def _await_reply(self, seq: int, *, deadline_ms: int | None = None) -> Optional[protocol.Frame]:
         wanted = str(seq)
         deadline = Deadline(self._clock, self._reply_timeout_ms)
-        while True:
+        while deadline_ms is None or self._clock.now_ms() < deadline_ms:
             # Drain everything that is available before sleeping, so a transport that hands
             # out one byte per read() cannot make a good reply look late.
             for index in range(256):
@@ -343,11 +346,14 @@ class MotorBridge:
                         self.stats.bad_frame_naks += 1
                         return None
                     if item.fields[0] == wanted:
-                        return item
+                        return item if deadline_ms is None or self._clock.now_ms() < deadline_ms else None
                     self.stats.stale_replies += 1
             if deadline.expired():
                 return None
-            self._clock.sleep_ms(self._poll_ms)
+            remaining = (self._poll_ms if deadline_ms is None else
+                         min(self._poll_ms, max(0, deadline_ms - self._clock.now_ms())))
+            self._clock.sleep_ms(remaining)
+        return None
 
     def _expect_ack(self, reply: protocol.Frame) -> None:
         if reply.cmd == "ACK" and len(reply.fields) == 2:

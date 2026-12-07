@@ -1,7 +1,8 @@
 """Physical exploration with separately gated powered autonomous operation."""
 
+import json
 import math
-import os
+from dataclasses import astuple
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, EmitEvent, OpaqueFunction, RegisterEventHandler
@@ -10,9 +11,8 @@ from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from lidar_robot.validated_geometry import ValidatedGeometry
-
-from robot_bringup.physical import config_argument, include, motion_argument, physical_config
+from robot_bringup.physical import (config_argument, include, motion_argument, navigation_geometry,
+                                    physical_config)
 
 
 def _exploration_actions(context):
@@ -25,10 +25,11 @@ def _exploration_actions(context):
     cfg.require_complete("physical_navigation")
     body = cfg.body
     clearance = max(math.hypot(x, y) for x, y in body.footprint) + body.footprint_padding_m
-    profile_path = os.environ.get("EE403W_VALIDATED_GEOMETRY_FILE", "") if autonomous else ""
-    if profile_path:
-        clearance = ValidatedGeometry.load(profile_path).envelope.clearance_radius
+    _, profile = navigation_geometry(cfg, use_profile=True, require_profile=autonomous)
     parameters = {"autonomous": autonomous, "clearance_m": clearance, "use_sim_time": False}
+    if profile:
+        parameters["clearance_m"] = profile.envelope.clearance_radius
+        parameters["axle_frontier_geometry"] = json.dumps(astuple(profile.envelope))
     if autonomous:
         parameters.update(decision_period_s=0.5, persistence_checks=2, settle_time_s=0.5,
                           failure_suppression_s=9.0,

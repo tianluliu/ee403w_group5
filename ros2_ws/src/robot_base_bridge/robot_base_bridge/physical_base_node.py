@@ -29,7 +29,7 @@ from lidar_robot.transport import SerialTransport
 
 
 class PhysicalBase(Node):
-    # One quiet miss may recover on the next 33 ms poll. The deadline includes
+    # One quiet miss permits one immediate read-only retry after STOP. The deadline includes
     # the unsuccessful request, STOP, and the returning ENC transaction.
     ENCODER_RECOVERY_MS = 150
 
@@ -53,6 +53,7 @@ class PhysicalBase(Node):
         self._steady = Clock(clock_type=ClockType.STEADY_TIME)
         self._encoder_hold_since_ms = None
         self._encoder_timeouts = 0
+        self._encoder_retry_ms = None
         self._last_encoder_poll_ms = None
         self._encoder_poll_gap_ms = None
         self._max_encoder_poll_gap_ms = 0
@@ -202,9 +203,6 @@ class PhysicalBase(Node):
             return
         try:
             started = self._bridge_clock.now_ms()
-            held_since = self._encoder_hold_since_ms
-            if held_since is not None and started - held_since >= self.ENCODER_RECOVERY_MS:
-                raise BridgeError("ENC recovery exceeded its deadline")
             if self._last_encoder_poll_ms is not None:
                 self._encoder_poll_gap_ms = started - self._last_encoder_poll_ms
                 self._max_encoder_poll_gap_ms = max(
@@ -218,10 +216,24 @@ class PhysicalBase(Node):
                     self._max_encoder_request_ms = max(self._max_encoder_request_ms, self._encoder_request_ms)
             except EncoderTimeout as exc:
                 self._hold_for_encoder_timeout(exc, started)
-                return
+                if not self._fault:
+                    deadline = started + self.ENCODER_RECOVERY_MS
+                    retry_started = self._bridge_clock.now_ms()
+                    try:
+                        sample = self._bridge.read_encoders(deadline_ms=deadline)
+                    except EncoderTimeout as retry:
+                        self._encoder_timeouts += 1
+                        if self._bridge_clock.now_ms() >= deadline:
+                            raise BridgeError("ENC recovery exceeded its deadline") from retry
+                        raise BridgeError("consecutive ENC requests timed out") from retry
+                    finally:
+                        self._encoder_retry_ms = self._bridge_clock.now_ms() - retry_started
+                else:
+                    return
 
             stamp = self.get_clock().now()
             now = self._bridge_clock.now_ms()
+            held_since = self._encoder_hold_since_ms
             if held_since is not None and now - held_since >= self.ENCODER_RECOVERY_MS:
                 raise BridgeError("ENC recovery exceeded its deadline")
             if sample.state == protocol.STATE_ARMED and not self._session.active:
@@ -242,18 +254,19 @@ class PhysicalBase(Node):
                 self._clear_commands()
                 self._encoder_hold_since_ms = None
                 self.get_logger().info("ENC telemetry recovered; waiting for fresh velocity")
+                self._expire_autonomous_lease(now)
+                return
             drive = None
             if self._motion and not self._operator_hold:
                 drive = self._drive_tick(now)
-            if getattr(self, "_motion_trace", None) is not None:
+            trace = getattr(self, "_motion_trace", None)
+            if trace is not None and trace.get_subscription_count() > 0:
                 self._publish_motion_trace(stamp.nanoseconds, pose, drive)
         except (BridgeError, ValueError) as exc:
             self._latch_fault(exc)
 
     def _hold_for_encoder_timeout(self, exc, started):
         self._encoder_timeouts += 1
-        if self._encoder_hold_since_ms is not None:
-            raise BridgeError("consecutive ENC requests timed out") from exc
         self._encoder_hold_since_ms = started
         self._clear_commands()
         now = self._bridge_clock.now_ms()
@@ -329,6 +342,7 @@ class PhysicalBase(Node):
             "operator_hold": self._operator_hold,
             "stale_command_zero": self._zero_due_to_stale_cmd,
             "encoder_request_ms": self._encoder_request_ms,
+            "encoder_retry_ms": self._encoder_retry_ms,
             "encoder_poll_gap_ms": self._encoder_poll_gap_ms,
         })))
 
@@ -388,6 +402,7 @@ class PhysicalBase(Node):
             "encoder_hold": self._encoder_hold_since_ms is not None,
             "encoder_timeouts": self._encoder_timeouts,
             "encoder_request_ms": self._encoder_request_ms,
+            "encoder_retry_ms": self._encoder_retry_ms,
             "max_encoder_request_ms": self._max_encoder_request_ms,
             "encoder_poll_gap_ms": self._encoder_poll_gap_ms,
             "max_encoder_poll_gap_ms": self._max_encoder_poll_gap_ms,

@@ -46,10 +46,13 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from lidar_robot.exploration import (
     GridMap,
+    clear_frontier_start,
     evaluate_physical_frontiers,
     find_frontier_clusters,
     rank_frontiers,
 )
+from lidar_robot.axle_frontiers import clear_axle_pose, evaluate_axle_frontiers
+from lidar_robot.recovery_geometry import AxleEnvelope
 
 
 def _quaternion_to_yaw(q) -> float:
@@ -236,6 +239,8 @@ class ExplorerNode(Node):
         self._revoke_client = None
         self._escape_odom = None
         self._escape_start = None
+        axle_geometry = self.declare_parameter("axle_frontier_geometry", "").value
+        self._axle_frontier_geometry = AxleEnvelope(*json.loads(axle_geometry)) if axle_geometry else None
         if self._readiness_topic:
             self._revoke_client = self.create_client(Trigger, revoke_service)
             self._lease_pub = self.create_publisher(String, "/physical/autonomous_keepalive", 1)
@@ -274,6 +279,7 @@ class ExplorerNode(Node):
         self._last_summary = None
 
         self._completion_count = 0
+        self._completion_map_stamp = None
         self._last_known_count = None
         self._last_completion_sample = None
         self._candidate_first_seen_ns = None
@@ -293,19 +299,19 @@ class ExplorerNode(Node):
             self._benchmark = BenchmarkLog(benchmark_path, time.monotonic(), metadata)
             self._benchmark_odom = self.create_subscription(
                 Odometry, "/odom", self._on_benchmark_odom, 100)
+            self._decision_period_s = decision_period_s
+            self._evaluate_due = time.monotonic() + decision_period_s
+            self._last_evaluate_start = None
 
         if self._tf_diagnostics:
             self._diagnostic_timer = self.create_timer(1.0, lambda: self._diagnostic_snapshot())
             self._diagnostic_rosout = self.create_subscription(Log, "/rosout", self._on_diagnostic_log, 100)
             self._diagnostic_path = self.create_subscription(Path, "/plan", self._on_diagnostic_plan, 1)
-            self._decision_period_s = decision_period_s
-            self._evaluate_due = time.monotonic() + decision_period_s
-            self._last_evaluate_start = None
 
         self._timer = self.create_timer(
             decision_period_s,
             self._evaluate_profiled if self._evaluation_pub is not None else
-            self._evaluate_timed if self._tf_diagnostics else self._evaluate,
+            self._evaluate_timed if self._benchmark is not None else self._evaluate,
         )
 
         mode = "AUTONOMOUS" if self._autonomous else "DRY-RUN"
@@ -415,7 +421,7 @@ class ExplorerNode(Node):
         msg: OccupancyGrid,
         world_x: float,
         world_y: float,
-    ) -> tuple[int, int]:
+    ) -> tuple[tuple[int, int], tuple[float, float]]:
         origin = msg.info.origin
         origin_yaw = _quaternion_to_yaw(origin.orientation)
 
@@ -428,10 +434,9 @@ class ExplorerNode(Node):
         local_x = c * dx + s * dy
         local_y = -s * dx + c * dy
 
-        return (
-            math.floor(local_x / msg.info.resolution),
-            math.floor(local_y / msg.info.resolution),
-        )
+        resolution = msg.info.resolution
+        x, y = math.floor(local_x / resolution), math.floor(local_y / resolution)
+        return (x, y), (local_x - (x + 0.5) * resolution, local_y - (y + 0.5) * resolution)
 
     @staticmethod
     def _grid_to_world(
@@ -541,7 +546,6 @@ class ExplorerNode(Node):
         return None
 
     def _enter_trapped(self, reason):
-        # Called only after the physical goal's STOP/DISARM acknowledgement.
         self._latched_goal = None
         self._reset_candidate()
         self._set_state(self.TRAPPED, reason)
@@ -615,6 +619,30 @@ class ExplorerNode(Node):
         self._evaluation_stages[name] = time.perf_counter() - started
         return result
 
+    def _usable_frontiers(self, msg, ranked):
+        usable = []
+        for item in ranked:
+            pose = self._ranked_to_pose(msg, item)
+            if self._is_suppressed(pose):
+                self._observe("suppressed_skip")
+            else:
+                usable.append((item, pose))
+        return usable
+
+    def _frontier_choices(self, msg, grid, robot_cell, robot_offset, grid_yaw, clusters, ranked):
+        usable = self._usable_frontiers(msg, ranked)
+        if not usable and self._axle_frontier_geometry is not None:
+            axle_clusters, axle_ranked = evaluate_axle_frontiers(
+                grid, robot_cell, grid_yaw, self._axle_frontier_geometry,
+                min_cluster_size=self._min_cluster_size, standoff_m=self._standoff_m,
+                information_radius_m=self._information_radius_m, stage=self._frontier_stage,
+                offset_m=robot_offset)
+            # Preserve unresolved circular frontiers when the heading search
+            # finds none. Suppressing a goal is not evidence of completion.
+            clusters = axle_clusters or clusters
+            usable = self._usable_frontiers(msg, axle_ranked)
+        return clusters, usable
+
     def _evaluate(self) -> None:
         if self._state in (self.COMPLETE, self.PHYSICAL_FAULT, self.TRAPPED):
             return
@@ -655,12 +683,13 @@ class ExplorerNode(Node):
                 Time(),
             )
         except Exception:
+            self._completion_count = 0
             return
 
         robot_x = transform.transform.translation.x
         robot_y = transform.transform.translation.y
 
-        robot_cell = self._world_to_grid(
+        robot_cell, robot_offset = self._world_to_grid(
             msg,
             robot_x,
             robot_y,
@@ -674,6 +703,7 @@ class ExplorerNode(Node):
         ))
 
         if not grid.in_bounds(*robot_cell):
+            self._completion_count = 0
             self.get_logger().warning(
                 f"Robot cell {robot_cell} is outside occupancy grid"
             )
@@ -708,15 +738,10 @@ class ExplorerNode(Node):
 
             known_count = sum(value != -1 for value in msg.data)
 
-        usable = []
-
-        for item in ranked:
-            pose = self._ranked_to_pose(msg, item)
-
-            if not self._is_suppressed(pose):
-                usable.append((item, pose))
-            else:
-                self._observe("suppressed_skip")
+        grid_yaw = (_quaternion_to_yaw(transform.transform.rotation)
+                    - _quaternion_to_yaw(msg.info.origin.orientation))
+        clusters, usable = self._frontier_choices(
+            msg, grid, robot_cell, robot_offset, grid_yaw, clusters, ranked)
 
         self._observe("evaluation", clusters=len(clusters), usable=len(usable),
                       known_cells=known_count, state=self._state)
@@ -728,10 +753,12 @@ class ExplorerNode(Node):
         )
 
         if not usable:
-            self._handle_no_usable_frontiers(
-                len(clusters),
-                known_count,
-            )
+            if clusters:
+                self._handle_no_usable_frontiers(len(clusters), known_count)
+            else:
+                self._confirm_completion_sample(
+                    grid, robot_cell, stamp_ns(msg.header.stamp),
+                    stamp_ns(transform.header.stamp), known_count, grid_yaw, robot_offset)
             return
 
         self._completion_count = 0
@@ -792,6 +819,26 @@ class ExplorerNode(Node):
         )
 
         self._validate_latched_goal()
+
+    def _confirm_completion_sample(self, grid, robot_cell, map_stamp, pose_stamp, known_count,
+                                   grid_yaw=0.0, robot_offset=(0.0, 0.0)):
+        age = self.get_clock().now().nanoseconds - pose_stamp
+        geometry = getattr(self, "_axle_frontier_geometry", None)
+        clear = (clear_axle_pose(grid, robot_cell, grid_yaw, geometry, offset_m=robot_offset)
+                 if geometry is not None
+                 else clear_frontier_start(grid, robot_cell, self._clearance_m))
+        if not 0 <= age < 500_000_000 or not clear:
+            self._completion_count = 0
+            summary = "Completion blocked until the robot pose is fresh and has map clearance"
+            if summary != self._last_summary:
+                self.get_logger().warning(summary)
+                self._last_summary = summary
+            return
+        if map_stamp <= 0 or (self._completion_map_stamp is not None
+                              and map_stamp <= self._completion_map_stamp):
+            return
+        self._completion_map_stamp = map_stamp
+        self._handle_no_usable_frontiers(0, known_count)
 
     def _handle_no_usable_frontiers(
         self,
