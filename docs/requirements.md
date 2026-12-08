@@ -4,6 +4,13 @@ Status: requirements baseline derived from the PDR/project brief. Implementation
 
 This document does not claim that physical acceptance criteria have been met. Proposed numerical definitions still require team ratification where marked.
 
+## Final physical demonstration scope
+
+The team revised the final demo to manual control, live LiDAR/encoder
+SLAM in Foxglove, explicit arming, independent collision protection,
+and confirmed STOP/DISARM. The following PDR criteria remain as the
+record of the original autonomous project requirements.
+
 ## 1. Purpose
 
 A battery-powered differential-drive robot that autonomously explores and maps an unknown indoor room with a 2D LiDAR, avoids stationary obstacles, and stops by itself.

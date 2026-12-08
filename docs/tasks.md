@@ -2,6 +2,12 @@
 
 This file is the active backlog. Completed historical software milestones are summarized first; remaining work follows in priority order.
 
+## Final demo priority
+
+- [x] Add the minimal manual launch, SSH controller and live mapping runbook.
+- [ ] Complete the motor-disconnected Pi preview and supervised manual
+  acceptance in the [manual demo runbook](../MANUAL_DEMO.md).
+
 ## Completed software milestones
 
 - [x] PDR requirements captured

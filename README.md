@@ -10,6 +10,13 @@ Target hardware:
 - two 131:1 DC gearmotors
 - 12 V battery system
 
+## Final physical demonstration
+
+The final physical demo uses manual drive and live LiDAR SLAM in
+Foxglove. See the [manual demo runbook](MANUAL_DEMO.md) for the Mac
+controller and Pi launch. The autonomous simulation and physical
+navigation work remain in the repository.
+
 ## Current status
 
 Implemented and exercised on the Raspberry Pi:

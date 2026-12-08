@@ -19,6 +19,7 @@ setup(
     entry_points={
         "console_scripts": [
             "physical_base_node = robot_base_bridge.physical_base_node:main",
+            "manual_receiver = robot_base_bridge.manual_receiver:main",
             "physical_path_planner = robot_base_bridge.physical_path_planner:main",
             "physical_backup_node = robot_base_bridge.physical_backup_node:main",
             "physical_twist_governor = robot_base_bridge.physical_twist_governor:main",

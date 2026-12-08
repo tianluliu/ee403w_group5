@@ -1,5 +1,10 @@
 # Simulation, Physical Bringup and Foxglove Runbook
 
+## Final physical demonstration
+
+Follow the [manual control and mapping runbook](../MANUAL_DEMO.md).
+The autonomous procedures below remain for reproducing prior work.
+
 ## Full autonomous simulation
 
 ### Terminal 1 — simulator + SLAM + Nav2

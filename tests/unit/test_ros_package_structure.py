@@ -37,6 +37,7 @@ ALLOWED_THIRD_PARTY = {
     "geometry_msgs",
     "nav_msgs",
     "nav2_msgs",
+    "lifecycle_msgs",
     "action_msgs",
     "tf2_ros",
     "visualization_msgs",
@@ -182,6 +183,7 @@ class PackageMetadataTests(unittest.TestCase):
             "robot_base_bridge": {
                 "physical_backup_node": ("robot_base_bridge.physical_backup_node", "main"),
                 "physical_path_planner": ("robot_base_bridge.physical_path_planner", "main"),
+                "manual_receiver": ("robot_base_bridge.manual_receiver", "main"),
                 "physical_base_node": ("robot_base_bridge.physical_base_node", "main"),
                 "physical_twist_governor": ("robot_base_bridge.physical_twist_governor", "main"),
                 "heartbeat_node": (
@@ -314,6 +316,7 @@ class PackageMetadataTests(unittest.TestCase):
                 "mock.launch.py",
                 "physical_explore.launch.py",
                 "physical_hardware.launch.py",
+                "physical_manual.launch.py",
                 "physical_nav.launch.py",
                 "physical_slam.launch.py",
                 "sim.launch.py",
@@ -432,6 +435,23 @@ class SafetyBoundaryTests(unittest.TestCase):
                     continue
 
                 tokens = code_tokens(path)
+                if relative == "robot_base_bridge/robot_base_bridge/manual_receiver.py":
+                    publishers = [
+                        ast.unparse(call) for call in ast.walk(ast.parse(path.read_text()))
+                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and call.func.attr == "create_publisher"
+                    ]
+                    self.assertEqual(publishers, ["self.create_publisher(TwistStamped, '/cmd_vel_nav', 1)"])
+                    tokens = [token for token in tokens if token not in {
+                        "/cmd_vel_nav", "/cmd_vel_smoothed_raw", "/cmd_vel_smoothed", "/cmd_vel",
+                        "TwistStamped", "geometry_msgs.msg.TwistStamped",
+                    }]
+
+                if relative == "robot_bringup/launch/physical_manual.launch.py":
+                    tokens = [token for token in tokens if token not in {
+                        "cmd_vel", "cmd_vel_nav", "cmd_vel_smoothed", "cmd_vel_smoothed_raw",
+                    }]
+
                 if relative == "robot_base_bridge/robot_base_bridge/physical_backup_node.py":
                     publishers = [
                         ast.unparse(call) for call in ast.walk(ast.parse(path.read_text()))

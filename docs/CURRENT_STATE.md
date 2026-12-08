@@ -4,6 +4,14 @@ Software baseline: `d0dce8b` (`Add autonomous frontier exploration`).
 
 This document summarizes what the repository currently does and what remains for physical integration.
 
+## Final physical demonstration
+
+The final demo scope is manual operation and live SLAM. The dedicated
+launch keeps the physical sensor, motor, and collision-safety chain.
+The Mac GUI controls it over SSH. The [manual demo runbook](../MANUAL_DEMO.md)
+documents deployment and the motor-disabled fallback. Supervised Pi
+acceptance of the new manual controller remains pending.
+
 ## Low-resource physical launch after directional-03
 
 The Pi replay reached its first frontier and confirmed STOP/DISARM
