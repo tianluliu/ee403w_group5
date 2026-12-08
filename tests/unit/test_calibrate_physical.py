@@ -27,6 +27,29 @@ class CalibrationUtilitiesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete"):
             CAL.verify_upstream_pulse(active, "right", 0.08, 1.0)
 
+    def test_assist_must_give_way_to_sustained_paired_motion(self):
+        drive = [
+            {"trace_stamp_ns": 130_000_000, "startup_assist_applied": True,
+             "acknowledged_wire_duty": [104, -104]},
+            {"trace_stamp_ns": 360_000_000, "startup_assist_applied": False,
+             "acknowledged_wire_duty": [43, -48]},
+        ]
+        rows = [
+            {"encoder_stamp_ns": t * 1_000_000,
+             "odometry": {"left_mps": 0.014, "right_mps": -0.013, "angular_rps": -0.077}}
+            for t in range(140, 991, 30)
+        ]
+
+        def paired(row):
+            return row["odometry"]["right_mps"] < -0.003
+
+        result = CAL.verify_post_assist(drive, rows, 1_000_000_000, paired)
+        self.assertEqual(result["ordinary_wire_duties"], [(43, -48)])
+        for row in rows[-4:]:
+            row["odometry"]["right_mps"] = 0
+        with self.assertRaisesRegex(ValueError, "did not sustain motion"):
+            CAL.verify_post_assist(drive, rows, 1_000_000_000, paired)
+
     def test_recorder_sends_term_and_requires_metadata(self):
         with TemporaryDirectory() as directory, patch.object(CAL.os, "killpg") as send:
             recorder = CAL.Recorder(Path(directory))
@@ -56,6 +79,6 @@ class CalibrationUtilitiesTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.object(CAL, "command_pulse", side_effect=KeyboardInterrupt):
             path = Path(directory)
             with self.assertRaises(KeyboardInterrupt):
-                CAL.batch(path, ["turn:right:0.08"], 1.0, "wheel-feedback-v1", False)
+                CAL.batch(path, ["turn:right:0.08"], 1.0, "wheel-feedback-v2", False)
             self.assertEqual(len(list(path.glob("*/failure.json"))), 1)
             self.assertEqual(len(list(path.glob("*/result.json"))), 0)

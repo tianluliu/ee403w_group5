@@ -46,6 +46,55 @@ class WheelFeedbackTests(unittest.TestCase):
         self.assertEqual(self.control.compute(Twist(), None, 111), self.control.ZERO)
         self.assertEqual(self.control.compute(command, WheelSpeeds(0, 0), 220), first)
 
+    def test_recorded_pi_ramp_starts_one_assist_window(self):
+        # Relative MCU drive-dispatch times from the 19bc02d trial.
+        stopped = WheelSpeeds(0, 0)
+        observed = ((0, -0.05, (27, -29)), (133, -0.08, (104, -104)),
+                    (234, -0.08, (104, -104)), (366, -0.08, (44, -47)))
+        for elapsed, yaw, expected in observed:
+            duty = self.control.compute(Twist(0, yaw), stopped, elapsed)
+            self.assertEqual((duty.left_permille, duty.right_permille), expected)
+        with self.assertRaisesRegex(ValueError, "paired clockwise start"):
+            self.control.compute(Twist(0, -0.08), stopped, 533)
+
+    def test_interrupted_ramp_and_collision_zero_cancel_assistance(self):
+        stopped = WheelSpeeds(0, 0)
+        ramp = Twist(0, -0.05)
+        turn = Twist(0, -0.08)
+        self.control.compute(ramp, stopped, 0)
+        self.assertFalse(self.control.assist_applied)
+        self.assertEqual(self.control.compute(Twist(), None, 50), self.control.ZERO)
+        self.control.compute(ramp, stopped, 150)
+        self.control.compute(turn, stopped, 250)
+        self.assertTrue(self.control.assist_applied)
+        self.assertEqual(self.control.compute(Twist(), None, 251), self.control.ZERO)
+        self.assertFalse(self.control.assist_applied)
+        self.control.compute(turn, stopped, 400)
+        self.assertTrue(self.control.assist_applied)
+
+    def test_continuous_request_cannot_retrigger_after_a_dip_or_direction_change(self):
+        stopped = WheelSpeeds(0, 0)
+        turn = Twist(0, -0.08)
+        self.control.compute(turn, stopped, 0)
+        self.assertTrue(self.control.assist_applied)
+        for elapsed, interruption in ((30, Twist(0, -0.01)),
+                                      (90, Twist(0, -0.05)),
+                                      (150, Twist(0, 0.08))):
+            self.control.compute(interruption, stopped, elapsed)
+            self.assertFalse(self.control.assist_applied)
+            duty = self.control.compute(turn, stopped, elapsed + 30)
+            self.assertEqual((duty.left_permille, duty.right_permille), (44, -47))
+
+    def test_overspeed_cuts_the_paired_pulse_for_remainder_of_attempt(self):
+        turn = Twist(0, -0.08)
+        self.control.compute(turn, WheelSpeeds(0, 0), 0)
+        self.control.compute(turn, WheelSpeeds(0.016, 0), 65)
+        self.assertFalse(self.control.assist_applied)
+        duty = self.control.compute(turn, WheelSpeeds(0.002, 0), 130)
+        self.assertEqual((duty.left_permille, duty.right_permille), (44, -47))
+        with self.assertRaisesRegex(ValueError, "paired clockwise start"):
+            self.control.compute(turn, WheelSpeeds(0, 0), 400)
+
     def test_tiny_commands_never_get_assist_or_duty(self):
         for command in (Twist(0.003), Twist(-0.003), Twist(0, -0.02)):
             self.assertEqual(self.control.compute(command, None, 0), self.control.ZERO)

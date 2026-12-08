@@ -220,16 +220,24 @@ def pulse(bag, direction, *, speed=None, seconds=None):
     if speed is not None and any((r.get("encoder_poll_gap_ms") or 0) >= 150 for r in pulse_rows):
         raise ValueError("Encoder polling exceeded the motion freshness deadline")
     left_sign, right_sign = (sign, sign) if key == "linear_mps" else (-sign, sign)
+    def paired_motion(row):
+        odom = row["odometry"]
+        return (sign * odom[key] > threshold and left_sign * odom["left_mps"] > 0.003
+                and right_sign * odom["right_mps"] > 0.003)
+
     moving = next((row for i, row in enumerate(pulse_rows[:-2])
-                   if all(sign * item["odometry"][key] > threshold
-                          and left_sign * item["odometry"]["left_mps"] > 0.003
-                          and right_sign * item["odometry"]["right_mps"] > 0.003
-                          for item in pulse_rows[i:i + 3])), None)
+                   if all(map(paired_motion, pulse_rows[i:i + 3]))), None)
     drive = [r for r in trace if first_command <= r["trace_stamp_ns"] < zero
              and r.get("acknowledged_wire_duty") and any(r["acknowledged_wire_duty"])]
     if moving is None or not drive:
         raise ValueError(f"No sustained motion. Observed wire duties: "
                          f"{sorted({tuple(row['acknowledged_wire_duty']) for row in drive})}")
+    plateau_end = zero
+    if speed is not None:
+        settled = [t for t, _, x, w in final if sign * (x if key == "linear_mps" else w) >= speed - 1e-6]
+        if settled:
+            plateau_end = settled[-1]
+    post_assist = verify_post_assist(drive, pulse_rows, plateau_end, paired_motion)
     after = [r for r in trace if r["encoder_stamp_ns"] >= zero]
     stopped = next((i for i in range(1, len(after) - 2)
                     if all(abs(r["odometry"]["linear_mps"]) <= 0.002
@@ -262,6 +270,7 @@ def pulse(bag, direction, *, speed=None, seconds=None):
     return {
         "direction": direction,
         "drive_control": controls.pop(),
+        "post_assist": post_assist,
         "breakaway_wire_permille": duties[-1]["acknowledged_wire_duty"],
         "median_linear_mps": statistics.median(r["odometry"]["linear_mps"] for r in pulse_rows),
         "median_angular_rad_s": statistics.median(r["odometry"]["angular_rps"] for r in pulse_rows),
@@ -279,6 +288,28 @@ def pulse(bag, direction, *, speed=None, seconds=None):
         "zero_record_to_still_ms": (after[stopped]["encoder_stamp_ns"] - zero) / 1e6,
         "stopping_distance_m": max(math.hypot(p["x"] - initial["x"], p["y"] - initial["y"]) for p in tail),
         "stopping_yaw_rad": max(abs(math.remainder(p["yaw"] - initial["yaw"], math.tau)) for p in tail),
+    }
+
+
+def verify_post_assist(drive, pulse_rows, plateau_end, paired_motion):
+    """Separate actual breakaway from motion sustained on ordinary duty."""
+    assisted = [row for row in drive if row.get("startup_assist_applied")]
+    if not assisted:
+        return None
+    ordinary = [row for row in drive if assisted[-1]["trace_stamp_ns"] < row["trace_stamp_ns"] <= plateau_end]
+    late = []
+    if ordinary:
+        settled_ns = ordinary[0]["trace_stamp_ns"] + 150_000_000
+        late = [row for row in pulse_rows if settled_ns <= row["encoder_stamp_ns"] < plateau_end]
+    if len(late) < 3 or not all(map(paired_motion, late[-3:])):
+        raise ValueError("Startup assist was observed but both wheels did not sustain motion on ordinary duty")
+    return {
+        "assist_ack_count": len(assisted),
+        "ordinary_wire_duties": sorted({tuple(row["acknowledged_wire_duty"]) for row in ordinary}),
+        "late_samples": len(late),
+        "median_left_mps": statistics.median(row["odometry"]["left_mps"] for row in late),
+        "median_right_mps": statistics.median(row["odometry"]["right_mps"] for row in late),
+        "median_angular_rad_s": statistics.median(row["odometry"]["angular_rps"] for row in late),
     }
 
 
@@ -470,7 +501,7 @@ def main():
     series.add_argument("directory", type=Path)
     series.add_argument("--trial", action="append", metavar="LABEL:DIRECTION:SPEED")
     series.add_argument("--seconds", type=float, default=1.0)
-    series.add_argument("--drive-control", default="wheel-feedback-v1", choices=("open-loop", "wheel-feedback-v1"))
+    series.add_argument("--drive-control", help="expected controller, defaults to the current feedback profile")
     series.add_argument("--retest", action="store_true")
     draft = sub.add_parser("draft", help="collect measured geometry and write an unapproved profile")
     draft.add_argument("output", type=Path)
@@ -486,10 +517,15 @@ def main():
             command_pulse(args.direction, args.speed, args.seconds)
             return 0
         if args.command == "batch":
+            from lidar_robot.wheel_feedback import FEEDBACK_PROFILE
+
+            control = args.drive_control or FEEDBACK_PROFILE
+            if control not in ("open-loop", FEEDBACK_PROFILE):
+                raise ValueError(f"Expected open-loop or {FEEDBACK_PROFILE} drive control")
             batch(args.directory, args.trial or ["cw-low:right:0.08", "ccw-low:left:0.08",
                                                 "reverse-low:reverse:0.02", "forward:forward:0.05",
                                                 "reverse:reverse:0.04", "ccw:left:0.4", "cw:right:0.4"],
-                  args.seconds, args.drive_control, args.retest)
+                  args.seconds, control, args.retest)
             return 0
         if args.command == "draft":
             draft_profile(args.output, args.pulse_results)

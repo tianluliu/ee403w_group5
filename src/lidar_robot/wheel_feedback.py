@@ -5,7 +5,7 @@ import math
 from .kinematics import DriveCommand, Twist, clamp_twist, twist_to_wheel_speeds
 
 
-FEEDBACK_PROFILE = "wheel-feedback-v1"
+FEEDBACK_PROFILE = "wheel-feedback-v2"
 
 
 class WheelFeedback:
@@ -31,10 +31,20 @@ class WheelFeedback:
     def reset(self):
         self._directions = (0, 0)
         self._last_motion = (None, None)
-        self._started = None
-        self._assist = False
+        self._assist_used = False
+        self._assist_started_ms = None
+        self._assist_pulsing = False
+        self.assist_applied = False
+
+    def _end_assist(self):
+        self._assist_started_ms = None
+        self._assist_pulsing = False
 
     def compute(self, twist, measured, now_ms):
+        self.assist_applied = False
+        if twist == Twist():
+            self.reset()
+            return self.ZERO
         target_twist = clamp_twist(twist, self.forward, self.angular)
         target_twist = Twist(max(-0.04, target_twist.linear), target_twist.angular)
         target = twist_to_wheel_speeds(target_twist, self.track)
@@ -42,7 +52,8 @@ class WheelFeedback:
         directions = tuple(0 if abs(v) < self.MIN_TARGET else int(math.copysign(1, v))
                            for v in requested)
         if directions == (0, 0):
-            self.reset()
+            self._end_assist()
+            self._directions = directions
             return self.ZERO
         if measured is None or not all(math.isfinite(v) for v in (measured.left, measured.right)):
             self.reset()
@@ -50,38 +61,52 @@ class WheelFeedback:
 
         speeds = (measured.left, measured.right)
         if any(sign * speed < -self.MOVING for sign, speed in zip(directions, speeds)):
-            self.reset()
+            self._end_assist()
+            self._directions = (0, 0)
             return self.ZERO
 
         if directions != self._directions:
             self._directions = directions
-            self._started = now_ms
             self._last_motion = (now_ms, now_ms)
-            self._assist = (directions == (1, -1) and abs(target_twist.linear) <= 0.002
-                            and -0.18 <= target_twist.angular <= -0.075
-                            and all(abs(speed) < self.MOVING for speed in speeds))
+            self._end_assist()
 
         moving = tuple(sign * speed >= self.MOVING for sign, speed in zip(directions, speeds))
         self._last_motion = tuple(now_ms if is_moving else previous
                                   for is_moving, previous in zip(moving, self._last_motion))
-        age = now_ms - self._started
         for sign, last_motion in zip(directions, self._last_motion):
             if sign and now_ms - last_motion >= self.STALL_MS:
                 self.reset()
                 raise ValueError("wheel feedback detected a stalled commanded wheel")
-        if self._assist and age >= self.ASSIST_CHECK_MS and not all(moving):
-            self.reset()
-            raise ValueError("paired clockwise start did not move both wheels")
 
+        # The smoother can establish both wheel signs before the angular
+        # request reaches the assist band. Keep one attempt per nonzero
+        # request, including through dips below the band or changes of sign.
+        assist_band = (directions == (1, -1) and abs(target_twist.linear) <= 0.002
+                       and -0.18 <= target_twist.angular <= -0.075)
+        if not assist_band or all(moving):
+            self._end_assist()
         if all(moving):
-            self._assist = False
-        if self._assist and age < self.ASSIST_MS:
-            # Cut the startup pulse as soon as either wheel hits its target,
-            # even if the other wheel has yet to break away.
-            below_target = all(sign * speed < abs(v) for v, speed, sign
-                               in zip(requested, speeds, directions))
-            if below_target:
+            self._assist_used = True
+        if (assist_band and not self._assist_used
+                and all(abs(speed) < self.MOVING for speed in speeds)):
+            self._assist_used = True
+            self._assist_started_ms = now_ms
+            self._assist_pulsing = True
+
+        if self._assist_started_ms is not None:
+            assist_age = now_ms - self._assist_started_ms
+            if assist_age >= self.ASSIST_CHECK_MS:
+                self.reset()
+                raise ValueError("paired clockwise start did not move both wheels")
+            # Once either wheel reaches its target, ordinary control resumes
+            # for both. Keep checking for paired motion until the deadline.
+            if assist_age >= self.ASSIST_MS or any(
+                sign * speed >= abs(v) for v, speed, sign in zip(requested, speeds, directions)
+            ):
+                self._assist_pulsing = False
+            if self._assist_pulsing:
                 duty = min(self.ASSIST_DUTY, self.duty_cap)
+                self.assist_applied = True
                 return DriveCommand(duty, -duty, target_twist)
 
         can_trim_up = all(active == 0 or rolling for active, rolling in zip(directions, moving))

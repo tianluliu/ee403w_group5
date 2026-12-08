@@ -85,9 +85,9 @@ class PhysicalBaseWiringTests(unittest.TestCase):
         self.exercise_motion_session("0", "open-loop")
 
     def test_feedback_commands_follow_the_same_stop_and_recovery_path(self):
-        self.exercise_motion_session("1", "wheel-feedback-v1")
+        self.exercise_motion_session("1", "wheel-feedback-v2")
 
-    def exercise_motion_session(self, feedback, expected_control):
+    def powered_base(self, feedback):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp) / "robot.toml"
             source = (ROOT / "config/robot.toml").read_text()
@@ -103,6 +103,33 @@ class PhysicalBaseWiringTests(unittest.TestCase):
                 base = PhysicalBase()
         self.addCleanup(base.destroy_node)
         self.addCleanup(base.shutdown_link)
+        return base, mcu, link, clock
+
+    def test_feedback_honors_final_zero_during_recorded_ramp(self):
+        base, mcu, _, clock = self.powered_base("1")
+
+        def publish(yaw):
+            msg = TwistStamped()
+            msg.header.stamp = base.get_clock().now().to_msg()
+            msg.header.frame_id = "base_link"
+            msg.twist.angular.z = yaw
+            base._on_command(msg)
+            clock.advance(33)
+            base._poll()
+
+        self.assertTrue(base._prepare(Trigger.Request(), Trigger.Response()).success)
+        publish(-0.05)
+        self.assertEqual(mcu.outputs, (27, -29))
+        for _ in range(4):
+            publish(-0.08)
+        self.assertEqual(mcu.outputs, (104, -104))
+        publish(0.0)
+        self.assertEqual(mcu.outputs, (0, 0))
+        self.assertTrue(base._stop(Trigger.Request(), Trigger.Response()).success)
+        self.assertEqual(mcu.state, protocol.STATE_DISARMED)
+
+    def exercise_motion_session(self, feedback, expected_control):
+        base, mcu, link, clock = self.powered_base(feedback)
         self.assertEqual(base._drive_control_name(), expected_control)
 
         def command(speed):

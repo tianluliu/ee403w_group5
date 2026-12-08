@@ -101,6 +101,178 @@ Confirm the complete rigid outline and the caster sweep. Reuse the
 measured axle-relative extents if hardware is unchanged. End the preview
 with Ctrl-C after acknowledged DISARM.
 
+## Incremental clockwise retest after the 19bc02d deployment
+
+The failed `cw-low-20261208T035747Z-b2eab3cc` bag used
+`wheel-feedback-v1`. Time below is relative to the first recorded upstream
+command.
+
+| Stage | Recorded evidence |
+|---|---|
+| Upstream | `−0.08 rad/s`, 51.6 ms median spacing, 53.7 ms maximum |
+| Smoother | `−0.05` at +26.6 ms, then `−0.08` at +77.0 ms |
+| Final velocity | `−0.05` at +50.7 ms, then `−0.08` at +119.8 ms, every recorded pre-fault sample negative |
+| Uno drive ACK | `(+27, −29)` at +92.5 ms, then `(+44, −47)` at +219.3 ms and on four ensuing writes |
+| Encoders / odometry | Raw left +164, right +3 by the fault; about 2.71 mm axle displacement and −0.0161 rad yaw |
+| Fault and source stop | Stall reported at +866.8 ms. The first recorded final zero and `invalid source` followed at +1186.6 ms |
+
+The initial −0.05 rad/s command assigned the wheel signs outside the
+assist band. The −0.08 rad/s command kept those signs, so v1 never
+sent the paired duty. v2 evaluates band entry on each drive update,
+allows one attempt during a continuous nonzero request, and starts
+the existing 200/400 ms timers at the first assisted output. A dip or
+reversal cancels the active assist without replenishing it. A final zero
+cancels it immediately. The duty and timer limits are unchanged.
+
+Right duty −47 did not start sustained motion under this load. The earlier
+0.16 rad/s trial broke away at +104/−104 as a pair, with no measurement
+of whether the right wheel can **continue** at ordinary −47 permille.
+Feedforward is unchanged. With assistance observed, the batch reports
+`post_assist` ordinary duties and late signed wheel speeds. It requires
+both wheels to still turn in the expected directions after the first
+ordinary-duty ACK and 150 ms of settling, near the end of the command
+plateau. Treat this as operating evidence under the tested condition.
+
+### Transfer just the correction
+
+Stop the previous launch and disconnect motor power. On the Mac:
+
+```bash
+cd ~/Documents/ee403w_physical_integration
+git bundle create ~/ee403w-cw-feedback-v2.bundle 19bc02d..codex/physical-robot-integration
+scp ~/ee403w-cw-feedback-v2.bundle robot@lidarbot.local:~/
+```
+
+On the Pi, use the existing deployment worktree and keep its local TOMLs
+and recording directories. Fetching a bundle does not require a remote push.
+
+```bash
+cd ~/ee403w_hardware_feedback
+git status --short
+git bundle verify "$HOME/ee403w-cw-feedback-v2.bundle"
+git fetch "$HOME/ee403w-cw-feedback-v2.bundle" refs/heads/codex/physical-robot-integration
+git merge --ff-only FETCH_HEAD
+git rev-parse HEAD
+```
+
+Run in each Pi terminal. The previous symlink install and the source
+`PYTHONPATH` pick up the Python changes directly.
+
+```bash
+cd ~/ee403w_hardware_feedback
+source /opt/ros/jazzy/setup.bash
+source ros2_ws/install/setup.bash
+export LIDAR_ROBOT_ROOT="$PWD" PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+export ROS_DOMAIN_ID=83 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS EE403W_VALIDATED_GEOMETRY_FILE EE403W_WHEEL_FEEDBACK EE403W_PHYSICAL_MOTION_TRACE
+export RUN="$HOME/rover-runs/physical-feedback-v2-01"
+mkdir -p "$RUN"
+```
+
+With motor power disconnected, confirm the overlay and run tests:
+
+```bash
+python3 - <<'PYCODE'
+from pathlib import Path
+from lidar_robot.wheel_feedback import FEEDBACK_PROFILE
+from robot_base_bridge import physical_base_node
+
+assert FEEDBACK_PROFILE == "wheel-feedback-v2"
+path = Path(physical_base_node.__file__).resolve()
+assert path.is_relative_to(Path.cwd() / "ros2_ws/src/robot_base_bridge"), path
+print(FEEDBACK_PROFILE, path)
+PYCODE
+git rev-parse HEAD | tee "$RUN/commit.txt"
+./scripts/test.sh all
+```
+
+If the node resolves to an installed copy, run
+`(cd ros2_ws && colcon build --symlink-install --packages-select robot_base_bridge)`
+and source the overlay again. The other packages and firmware need no rebuild.
+
+### Run the one authorized retest
+
+On the Pi, after the disconnected checks and with an operator ready
+at the physical disconnect:
+
+```bash
+EE403W_WHEEL_FEEDBACK=1 EE403W_PHYSICAL_MOTION_TRACE=1 \
+  ros2 launch robot_bringup physical_nav.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
+  enable_motion:=true manual_slam_validated:=true calibration_only:=true \
+  2>&1 | tee "$RUN/calibration.log"
+```
+
+In a separate Pi terminal with the same setup:
+
+```bash
+./scripts/calibrate_physical.sh batch "$RUN/pulses" --trial cw-low:right:0.08 --seconds 1
+```
+
+Expect `wheel-feedback-v2`, an acknowledged paired startup duty on a
+ramped start from rest, then ordinary duty with sustained motion on both
+wheels and confirmed STOP/DISARM. Check the `post_assist` result and
+measured yaw and drift. If the assisted start succeeds and either wheel
+then stalls, retain the bag and stop there for analysis. The bag can
+distinguish failed breakaway from failed sustained motion. To repeat
+a passing pulse, append `--retest`. After a fault, inspect the bag and
+logs with the rover stopped before restarting the calibration launch.
+Keep this command ready:
+
+```bash
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```
+
+A successful selective retest informs the later stopping review. Powered
+autonomy still requires an approved v2 geometry profile.
+
+### Isolate the 299 ms preview gap
+
+The startup of the calibration launch included delayed initial odometry
+discovery. During the failed pulse, active trace samples had encoder
+poll gaps of 31–35 ms and ENC requests of 7–11 ms. The run-to-date
+diagnostic maxima were 65 ms between encoder polls and 17 ms for a
+serial request, with zero timeouts. That bag contains no 299 ms event.
+The separate preview peak remains unlocalized. The single-threaded
+base performs synchronous serial status work as well as ENC polling,
+so the maximum poll-to-poll interval alone cannot distinguish executor
+delay, the prior callback's work, or host scheduling.
+
+For one stationary comparison with motor power disconnected, run the
+hardware graph first and then the full preview as separate fresh launches.
+Keep Foxglove and the high-rate trace off. Use the preview TOML for both:
+
+```bash
+ros2 launch robot_bringup physical_hardware.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-preview.toml" enable_motion:=false \
+  2>&1 | tee "$RUN/hardware-timing.log"
+```
+
+```bash
+ros2 launch robot_bringup physical_explore.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-preview.toml" \
+  enable_motion:=false autonomous:=false 2>&1 | tee "$RUN/preview-timing.log"
+```
+
+Start the two collectors in separate terminals before each launch and
+stop them after steady state. Use `STAGE=hardware` for the first run and
+`STAGE=preview` for the second.
+
+```bash
+ros2 topic echo /physical/encoders --field data > "$RUN/$STAGE-encoders.yaml"
+```
+
+```bash
+vmstat -t 1 > "$RUN/$STAGE-vmstat.txt"
+```
+
+Compare when the maximum poll gap grows with `max_encoder_request_ms`,
+`serial_statistics.max_request_ms` and host runnable load. A normal
+serial maximum concurrent with the longer poll gap narrows the search
+to the executor, callback work or host scheduling. The stop and
+freshness deadlines stay at their existing values. Diagnose repeated
+active-time gaps before proceeding with powered autonomy.
+
 ## One supervised loaded calibration batch
 
 Use a clear lane and a second operator at the physical power disconnect.

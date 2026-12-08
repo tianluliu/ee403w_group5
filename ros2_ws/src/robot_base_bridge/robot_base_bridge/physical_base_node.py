@@ -357,6 +357,7 @@ class PhysicalBase(Node):
 
     def _publish_motion_trace(self, encoder_stamp_ns, pose, drive):
         last = self._last_command
+        feedback = self._wheel_feedback
         self._motion_trace.publish(String(data=json.dumps({
             "encoder_stamp_ns": encoder_stamp_ns,
             "trace_stamp_ns": self.get_clock().now().nanoseconds,
@@ -365,6 +366,7 @@ class PhysicalBase(Node):
             "odometry": asdict(pose) if pose is not None else None,
             "acknowledged_drive": asdict(drive) if drive is not None else None,
             "acknowledged_wire_duty": self._bridge.last_acknowledged_drive if drive is not None else None,
+            "startup_assist_applied": bool(drive is not None and feedback and feedback.assist_applied),
             "last_input_stamp_ns": last[1] if last is not None else None,
             "last_input_age_ms": self._bridge_clock.now_ms() - last[2] if last is not None else None,
             "lease_active": self._lease_valid(),

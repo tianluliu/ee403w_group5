@@ -19,6 +19,11 @@ overshoot and a one-wheel stall in all three 0.08 rad/s clockwise attempts.
 The updated feedback controller, stopping envelope, and autonomous behavior
 remain to be validated on the rover. The persistent calibration batch records
 each authorized pulse and confirms STOP/DISARM before accepting its results.
+The Pi built all five packages and passed 478 unit and 17 integration
+tests at `19bc02d`. Its first 0.08 rad/s CW run exposed missed startup
+assistance after the velocity smoother ramp. The v2 controller handles
+that ramp and still needs one loaded retest to establish paired
+breakaway and sustained motion across the ordinary-duty handoff.
 See [PHYSICAL_DEPLOYMENT.md](../PHYSICAL_DEPLOYMENT.md).
 
 ## Executive summary
