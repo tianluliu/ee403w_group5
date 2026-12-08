@@ -62,8 +62,6 @@ class WheelFeedbackTests(unittest.TestCase):
         cases = (
             (Twist(0, -0.05), Twist(0, -0.08), (104, -104)),
             (Twist(0, 0.05), Twist(0, 0.08), (-60, 60)),
-            (Twist(0.009), Twist(0.015), (60, 60)),
-            (Twist(-0.014), Twist(-0.015), (-60, -60)),
         )
         for entry, target, duties in cases:
             with self.subTest(target=target):
@@ -82,11 +80,9 @@ class WheelFeedbackTests(unittest.TestCase):
         self.assertEqual((duty.left_permille, duty.right_permille), expected)
         self.assertTrue(self.control.assist_applied)
 
-    def test_all_modes_drop_assist_at_overspeed_and_detect_later_stalls(self):
+    def test_both_turns_drop_assist_at_overspeed_and_detect_later_stalls(self):
         for target, ideal in ((Twist(0, -0.08), (0.014, -0.014)),
-                              (Twist(0, 0.08), (-0.014, 0.014)),
-                              (Twist(0.01), (0.010, 0.010)),
-                              (Twist(-0.015), (-0.015, -0.015))):
+                              (Twist(0, 0.08), (-0.014, 0.014))):
             with self.subTest(target=target):
                 self.control.reset()
                 self.control.compute(target, WheelSpeeds(0, 0), 0)
@@ -109,9 +105,23 @@ class WheelFeedbackTests(unittest.TestCase):
                 self.control.compute(twist, WheelSpeeds(0, 0), 0)
                 self.assertFalse(self.control.assist_applied)
 
-    def test_all_modes_cancel_on_final_zero_and_do_not_kick_on_a_nonzero_dip(self):
+    def test_operating_points_suppress_slowed_translation_without_rounding(self):
+        for twist in (Twist(0.05 * 0.20), Twist(0.035 * 0.20, 0.07), Twist(0.0249),
+                      Twist(-0.0199), Twist(-0.025 * 0.75, -0.08)):
+            with self.subTest(twist=twist):
+                self.assertEqual(self.control.operating_command(twist), Twist())
+                self.assertEqual(self.control.compute(twist, None, 0), self.control.ZERO)
+        for twist in (Twist(0.025), Twist(-0.025 * 0.80), Twist(0, 0.08), Twist(0, -0.08)):
+            with self.subTest(twist=twist):
+                self.assertEqual(self.control.operating_command(twist), twist)
+        for twist in (Twist(0.025), Twist(-0.025 * 0.80)):
+            duty = self.control.compute(twist, WheelSpeeds(0, 0), 33)
+            self.assertEqual(duty.effective, twist)
+            self.assertFalse(self.control.assist_applied)
+
+    def test_both_turns_cancel_on_final_zero_and_do_not_kick_on_a_nonzero_dip(self):
         stopped = WheelSpeeds(0, 0)
-        for target in (Twist(0, -0.08), Twist(0, 0.08), Twist(0.01), Twist(-0.015)):
+        for target in (Twist(0, -0.08), Twist(0, 0.08)):
             with self.subTest(target=target):
                 self.control.reset()
                 self.control.compute(target, stopped, 0)

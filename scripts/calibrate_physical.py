@@ -18,7 +18,7 @@ AXES = {"forward": ("linear_mps", 1), "reverse": ("linear_mps", -1),
         "left": ("angular_rps", 1), "right": ("angular_rps", -1)}
 TOP_SPEED = {"forward": 0.05, "reverse": 0.04, "left": 0.4, "right": 0.4}
 LOW_SPEED_TRIALS = (("ccw-low", "left", 0.08), ("cw-low", "right", 0.08),
-                    ("forward-low", "forward", 0.01), ("reverse-low", "reverse", 0.015))
+                    ("forward-low", "forward", 0.025), ("reverse-low", "reverse", 0.020))
 
 
 REQUIRED_TOPICS = {"/cmd_vel_nav", "/cmd_vel_smoothed", "/cmd_vel", "/physical/motion_trace",
@@ -481,14 +481,19 @@ def draft_profile(output, results):
     rows = [json.loads(path.read_text()) for path in results]
     directions = {row.get("direction") for row in rows}
     controls = {row.get("drive_control", "open-loop") for row in rows}
-    if len(controls) != 1:
-        raise ValueError("Draft stopping bounds need one consistent drive profile")
-    control = controls.pop()
-    if control != "open-loop":
-        if control != FEEDBACK_PROFILE:
-            raise ValueError(f"Use new loaded receipts for {FEEDBACK_PROFILE}")
-        if any(row.get("stop_confirmed") is not True for row in rows):
-            raise ValueError("Feedback draft requires passing batch receipts with confirmed STOP")
+    control = "open-loop"
+    if controls != {"open-loop"}:
+        control = FEEDBACK_PROFILE
+        for row in rows:
+            current = row.get("drive_control") == control
+            # The translation stop does not affect a pure in-place turn.
+            retained_turn = (row.get("drive_control") == "wheel-feedback-v3"
+                             and row.get("direction") in ("left", "right")
+                             and row.get("requested_speed") == 0.08)
+            if not (current or retained_turn):
+                raise ValueError(f"Use {control} receipts or retained v3 low-speed in-place turns")
+            if row.get("stop_confirmed") is not True or "failure" in row:
+                raise ValueError("Feedback draft requires passing batch receipts with confirmed STOP")
         if any(not any(row["direction"] == axis and row.get("requested_speed") == cap for row in rows)
                for axis, cap in TOP_SPEED.items()):
             raise ValueError("Feedback draft needs passing loaded pulses at all four speed caps")

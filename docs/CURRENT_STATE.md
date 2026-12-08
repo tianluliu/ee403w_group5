@@ -26,7 +26,12 @@ assistance after the velocity smoother ramp. Pi testing of v2 passed
 startup and ordinary-duty handoff. The subsequent CCW pulse stalled
 the right wheel at +45 permille. The v3 candidate carries the proven
 clockwise policy forward and adds bounded startup assistance for
-CCW and low-speed straight commands. Loaded v3 checks are pending.
+CCW and low-speed straight commands. The Pi confirmed both v3 turns
+at 0.08 rad/s. Forward at 0.010 m/s moved during startup and stalled
+after the handoff. v4 holds zero below provisional operating points
+of 0.025 m/s forward and 0.020 m/s reverse. The two low-turn receipts
+still apply. The new translation points and speed-cap stops remain
+to be checked under load.
 See [PHYSICAL_DEPLOYMENT.md](../PHYSICAL_DEPLOYMENT.md).
 
 ## Executive summary

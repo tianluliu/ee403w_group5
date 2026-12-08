@@ -85,7 +85,7 @@ class PhysicalBaseWiringTests(unittest.TestCase):
         self.exercise_motion_session("0", "open-loop")
 
     def test_feedback_commands_follow_the_same_stop_and_recovery_path(self):
-        self.exercise_motion_session("1", "wheel-feedback-v3")
+        self.exercise_motion_session("1", "wheel-feedback-v4")
 
     def powered_base(self, feedback):
         with tempfile.TemporaryDirectory() as temp:
@@ -105,7 +105,7 @@ class PhysicalBaseWiringTests(unittest.TestCase):
         self.addCleanup(base.shutdown_link)
         return base, mcu, link, clock
 
-    def test_feedback_honors_final_zero_during_ramps_in_all_directions(self):
+    def test_feedback_honors_final_zero_during_rotation_ramps(self):
         base, mcu, _, clock = self.powered_base("1")
 
         def publish(linear, yaw):
@@ -120,9 +120,7 @@ class PhysicalBaseWiringTests(unittest.TestCase):
 
         for entry, target, initial, assisted in (
                 ((0, -0.05), (0, -0.08), (27, -29), (104, -104)),
-                ((0, 0.05), (0, 0.08), (-29, 28), (-60, 60)),
-                ((0.009, 0), (0.015, 0), (28, 29), (60, 60)),
-                ((-0.014, 0), (-0.015, 0), (-47, -47), (-60, -60))):
+                ((0, 0.05), (0, 0.08), (-29, 28), (-60, 60))):
             with self.subTest(target=target):
                 self.assertTrue(base._prepare(Trigger.Request(), Trigger.Response()).success)
                 publish(*entry)
@@ -130,6 +128,11 @@ class PhysicalBaseWiringTests(unittest.TestCase):
                 for _ in range(4):
                     publish(*target)
                 self.assertEqual(mcu.outputs, assisted)
+                publish(0.01, target[1])
+                self.assertEqual(mcu.outputs, (0, 0))
+                for _ in range(4):
+                    publish(*target)
+                self.assertNotEqual(mcu.outputs, assisted)
                 publish(0, 0)
                 self.assertEqual(mcu.outputs, (0, 0))
                 self.assertTrue(base._stop(Trigger.Request(), Trigger.Response()).success)
@@ -155,9 +158,26 @@ class PhysicalBaseWiringTests(unittest.TestCase):
         clock.advance(33)
         base._poll()  # Idle after preparation, before the first message.
         self.assertTrue(base._session.ready)
+        if feedback == "1":
+            command(0.01)
+            self.assertTrue(base._session.ready)
+            self.assertEqual(arm_count(), 0)
         command(0.05)
         self.assertEqual(arm_count(), 1)
         self.assertGreater(mcu.outputs[0], 0)
+
+        if feedback == "1":
+            # The normal 20% forward slowdown must stop immediately and
+            # remain a non-fault hold so recovery can use the same session.
+            command(0.05 * 0.20)
+            self.assertEqual(mcu.outputs, (0, 0))
+            for _ in range(24):
+                command(0.05 * 0.20)
+            self.assertIsNone(base._fault)
+            self.assertTrue(base._session.active)
+            base._next_drive_ms = 0
+            command(-0.025 * 0.80)
+            self.assertTrue(all(duty < 0 for duty in mcu.outputs))
 
         link.drop_replies = 1
         command(0.05)

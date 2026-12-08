@@ -194,7 +194,7 @@ class AutonomousDriveTests(unittest.TestCase):
         self.assertEqual(self.arm_count(), 1)
 
     def test_late_encoder_sample_stops_feedback_and_drops_cached_command(self):
-        self.base._wheel_feedback = Mock()
+        self.base._wheel_feedback = Mock(operating_command=lambda twist: twist)
         self.base._odometry = Mock()
         self.base._publish_odom = Mock()
         self.heartbeat()
@@ -213,7 +213,7 @@ class AutonomousDriveTests(unittest.TestCase):
         self.assertIsNone(self.base._fault)
 
     def test_feedback_drive_rejects_missing_and_stale_samples_before_duty(self):
-        self.base._wheel_feedback = Mock()
+        self.base._wheel_feedback = Mock(operating_command=lambda twist: twist)
         self.clock.advance(150)
         for last_sample in (None, 0):
             self.base._last_odom_ms = last_sample

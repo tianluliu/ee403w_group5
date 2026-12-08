@@ -643,7 +643,7 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         namespace = {
             "json": json, "astuple": astuple, "AxleEnvelope": AxleEnvelope,
             "ValidatedGeometry": Mock(),
-            "FEEDBACK_PROFILE": "wheel-feedback-v3",
+            "FEEDBACK_PROFILE": "wheel-feedback-v4",
             "os": SimpleNamespace(environ={}),
             "LaunchConfiguration": lambda name: SimpleNamespace(perform=lambda _: args[name]),
             "physical_config": Mock(side_effect=lambda _, motion: (
@@ -749,7 +749,7 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         self.assertEqual(env["OnProcessExit"].call_count, 2)
 
         env["os"].environ["EE403W_WHEEL_FEEDBACK"] = "1"
-        with self.assertRaisesRegex(ValueError, "stopping bounds for wheel-feedback-v3"):
+        with self.assertRaisesRegex(ValueError, "stopping bounds for wheel-feedback-v4"):
             env["_exploration_actions"](None)
         env["ValidatedGeometry"].load.return_value.drive_control = env["FEEDBACK_PROFILE"]
         env["_exploration_actions"](None)

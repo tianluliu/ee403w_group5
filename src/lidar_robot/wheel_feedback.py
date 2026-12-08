@@ -5,7 +5,9 @@ import math
 from .kinematics import DriveCommand, Twist, clamp_twist, twist_to_wheel_speeds
 
 
-FEEDBACK_PROFILE = "wheel-feedback-v3"
+FEEDBACK_PROFILE = "wheel-feedback-v4"
+MIN_FORWARD_MPS = 0.025
+MIN_REVERSE_MPS = 0.020
 
 
 class WheelFeedback:
@@ -19,7 +21,7 @@ class WheelFeedback:
     ASSIST_MS = 200
     ASSIST_CHECK_MS = 400
     CW_ASSIST_DUTY = 104
-    LOW_SPEED_ASSIST_DUTY = 60
+    CCW_ASSIST_DUTY = 60
     ZERO = DriveCommand(0, 0, Twist())
 
     def __init__(self, cfg):
@@ -41,20 +43,21 @@ class WheelFeedback:
         self._assist_started_ms = None
         self._assist_pulsing = False
 
+    @staticmethod
+    def operating_command(twist):
+        # Stop the complete request if the downstream safety chain has
+        # reduced translation below the supported operating points.
+        if 0 < twist.linear < MIN_FORWARD_MPS or -MIN_REVERSE_MPS < twist.linear < 0:
+            return Twist()
+        return twist
+
     def _startup_duty(self, twist, directions, feedforward):
-        # Use the loaded clockwise result unchanged. The earlier CCW and
-        # straight trials started near 56 and 60 permille, respectively.
-        if abs(twist.linear) <= 0.002 and 0.075 <= abs(twist.angular) <= 0.18:
-            if directions == (1, -1):
-                return min(self.duty_cap, self.CW_ASSIST_DUTY)
-            eligible = directions == (-1, 1)
-        else:
-            eligible = abs(twist.angular) <= 0.005 and (
-                (directions == (1, 1) and twist.linear >= 0.010)
-                or (directions == (-1, -1) and twist.linear <= -0.015)
-            )
-        duty = min(self.duty_cap, self.LOW_SPEED_ASSIST_DUTY)
-        return duty if eligible and max(feedforward) < duty else 0
+        if twist.linear != 0.0 or not 0.075 <= abs(twist.angular) <= 0.18:
+            return 0
+        if directions == (1, -1):
+            return min(self.duty_cap, self.CW_ASSIST_DUTY)
+        duty = min(self.duty_cap, self.CCW_ASSIST_DUTY)
+        return duty if directions == (-1, 1) and max(feedforward) < duty else 0
 
     def compute(self, twist, measured, now_ms):
         self.assist_applied = False
@@ -62,7 +65,7 @@ class WheelFeedback:
             self.reset()
             return self.ZERO
         target_twist = clamp_twist(twist, self.forward, self.angular)
-        target_twist = Twist(max(-0.04, target_twist.linear), target_twist.angular)
+        target_twist = self.operating_command(Twist(max(-0.04, target_twist.linear), target_twist.angular))
         target = twist_to_wheel_speeds(target_twist, self.track)
         requested = (target.left, target.right)
         directions = tuple(0 if abs(v) < self.MIN_TARGET else int(math.copysign(1, v))

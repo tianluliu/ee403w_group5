@@ -333,7 +333,12 @@ class PhysicalBase(Node):
         if command is None and self._last_command is None and not self._session.active:
             # Explicit preparation may precede the first Nav2 message.
             return
-        entering_zero = command == Twist() and self._last_drive != command
+        feedback = getattr(self, "_wheel_feedback", None)
+        operating = (feedback.operating_command(command)
+                     if feedback is not None and command is not None else command)
+        if not self._session.active and operating == Twist() and command != operating:
+            return
+        entering_zero = operating == Twist() and self._last_drive != operating
         if not self._session.active or command is None or entering_zero or now >= self._next_drive_ms:
             if command is None and (self._session.ready or self._session.active):
                 self._session_revoke_reason = "stale_cmd_without_lease"
@@ -347,7 +352,7 @@ class PhysicalBase(Node):
                 ),
                 allow_stale_zero=self._lease_valid,
             )
-            self._last_drive = command
+            self._last_drive = operating
             self._next_drive_ms = now + self._cfg.limits.cmd_period_ms
             return drive
         return None

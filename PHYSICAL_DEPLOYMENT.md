@@ -4,7 +4,131 @@ Keep motor power disconnected through transfer, build, tests, and preview.
 The checked-in TOML disables motors. The existing Uno firmware can stay
 flashed if it reports `uno-1.1`, capability `03`.
 
-## Incremental v3 deployment and four-direction retest
+## v4 minimum operating points and final loaded checks
+
+The failed v3 forward pulse kept requesting +0.010 m/s at every velocity
+stage until the physical-base fault. Relative to the first upstream
+command, the +60/+60 permille ACK at 115 ms moved both wheels. Their
+speed reached 0.01578 m/s at 231 ms. The controller handed off to
++19/+20 permille at 242 ms as proportional feedback reduced the
+overspeed. Both wheels stopped near 328 ms. The +31/+32 permille
+ordinary duty at 371 ms failed to restart them. The net raw count
+change was +56/−57, about 1.9 mm of forward travel. The stall fault
+was recorded at 923 ms. Collision Monitor reported an invalid source
+about 282 ms later. This trial measures the insufficient duty and
+handoff response under load. It does not independently separate
+breakaway friction, rolling resistance, caster effects or a lower
+possible sustained-speed bound.
+
+Normal Regulated Pure Pursuit uses a 0.035 m/s regulated and approach
+minimum and a 0.05 m/s desired speed. Neither requires a 0.010 m/s
+loaded crawl. The independent 20% forward slowdown still sends
+0.007–0.010 m/s, and FootprintApproach or the smoother can also
+reduce velocity. v4 holds zero for nonzero translation below
+0.025 m/s forward or 0.020 m/s reverse. These are provisional operating
+points based on previously demonstrated loaded speeds. The stop
+suppresses the accompanying angular command as well. Forward SlowZone
+therefore becomes a stationary hold at the motors while its published
+velocity remains safety-reduced. The navigation progress checker can
+abort a blocked path and request bounded recovery. Some tight layouts
+may be impassable without a reliable crawl. Reverse BackUp at −0.025
+m/s still admits the 80% slowdown to −0.020 m/s. A further reduction
+stops the base and can produce a safe recovery abort.
+
+Pure in-place turn control is unchanged. The two existing passing v3
+0.08 rad/s turn receipts are valid for that operating point. Reuse
+them with their original bags and profile names. Earlier open-loop
+translation receipts support the selected operating points, but do
+not supply v4 loaded stopping evidence. Existing geometry, LiDAR,
+and watchdog evidence can carry forward where configuration and
+conditions are unchanged. The new profile still requires review
+and explicit approval.
+
+### Install the incremental candidate
+
+With motor power disconnected and the old launch stopped, run on the Mac:
+
+```bash
+cd ~/Documents/ee403w_physical_integration
+git bundle create ~/ee403w-feedback-v4.bundle 82490da..codex/physical-robot-integration
+scp ~/ee403w-feedback-v4.bundle robot@lidarbot.local:~/
+```
+
+On the Pi:
+
+```bash
+cd ~/ee403w_hardware_feedback
+git status --short
+git bundle verify "$HOME/ee403w-feedback-v4.bundle"
+git fetch "$HOME/ee403w-feedback-v4.bundle" refs/heads/codex/physical-robot-integration
+git merge --ff-only FETCH_HEAD
+```
+
+Use the existing local TOMLs and symlink install. In each Pi terminal:
+
+```bash
+cd ~/ee403w_hardware_feedback
+source /opt/ros/jazzy/setup.bash
+source ros2_ws/install/setup.bash
+export LIDAR_ROBOT_ROOT="$PWD" PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+export ROS_DOMAIN_ID=83 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS EE403W_VALIDATED_GEOMETRY_FILE
+export RUN="$HOME/rover-runs/physical-feedback-v4-01"
+export V3_RUN="$HOME/rover-runs/physical-feedback-v3-01"
+mkdir -p "$RUN"
+```
+
+With motor power disconnected, confirm the version and run the tests:
+
+```bash
+python3 -c 'from lidar_robot.wheel_feedback import FEEDBACK_PROFILE; assert FEEDBACK_PROFILE == "wheel-feedback-v4"; print(FEEDBACK_PROFILE)'
+git rev-parse HEAD | tee "$RUN/commit.txt"
+./scripts/test.sh all
+```
+
+### Six new pulses, with the prior turn receipts
+
+With explicit authorization, a clear lane and the power-disconnect
+operator ready, start calibration:
+
+```bash
+EE403W_WHEEL_FEEDBACK=1 EE403W_PHYSICAL_MOTION_TRACE=1 \
+  ros2 launch robot_bringup physical_nav.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
+  enable_motion:=true manual_slam_validated:=true calibration_only:=true \
+  2>&1 | tee "$RUN/calibration.log"
+```
+
+From the operator terminal, run the minimum forward and slowed-recovery
+reverse points before measuring the four existing speed caps. Each
+one-second pulse has its own authorization and STOP/DISARM check.
+
+```bash
+./scripts/calibrate_physical.sh batch "$RUN/pulses" --seconds 1 \
+  --trial forward-low:forward:0.025 --trial reverse-low:reverse:0.020 \
+  --trial forward:forward:0.05 --trial reverse:reverse:0.04 \
+  --trial left:left:0.4 --trial right:right:0.4
+```
+
+Stop on a stall, excess excursion, sustained overshoot of a physical cap,
+source interruption, or unconfirmed DISARM. Review actual peaks and stop
+tails on the intended demonstration surface and load. If the stationarity
+and stopping evidence is acceptable, draft with the existing v3 low-turn
+receipts:
+
+```bash
+./scripts/calibrate_physical.sh draft "$RUN/validated-geometry-feedback-draft.json" \
+  "$RUN"/pulses/*/result.json \
+  "$V3_RUN"/pulses/ccw-low-*/result.json "$V3_RUN"/pulses/cw-low-*/result.json
+```
+
+If the older run lives elsewhere, point `V3_RUN` to the directory
+containing its `pulses` subdirectory. Keep the physical disconnect
+operator present during the initial approved autonomous run. Observe
+one forward SlowZone hold or detour and the subsequent replan or safe
+recovery before relying on the rover in a tighter layout.
+
+## Historical v3 startup evidence
 
 ### What the Pi recordings established
 
@@ -39,106 +163,6 @@ The motor-disabled comparison recorded peak poll gaps of 46 ms for
 hardware only and 93 ms for the full preview. The successful CW pulse
 peaked at 39 ms. All three were below the 150 ms deadline, so this
 retest requires no separate Pi timing campaign.
-
-### Transfer the correction
-
-With the previous launch stopped and motor power disconnected, run on
-the Mac:
-
-```bash
-cd ~/Documents/ee403w_physical_integration
-git bundle create ~/ee403w-feedback-v3.bundle 993681e..codex/physical-robot-integration
-scp ~/ee403w-feedback-v3.bundle robot@lidarbot.local:~/
-```
-
-On the Pi, fast-forward the existing candidate worktree. The local TOMLs,
-install overlay and old recording directories can stay in place.
-
-```bash
-cd ~/ee403w_hardware_feedback
-git status --short
-git bundle verify "$HOME/ee403w-feedback-v3.bundle"
-git fetch "$HOME/ee403w-feedback-v3.bundle" refs/heads/codex/physical-robot-integration
-git merge --ff-only FETCH_HEAD
-```
-
-Run this setup in each Pi terminal:
-
-```bash
-cd ~/ee403w_hardware_feedback
-source /opt/ros/jazzy/setup.bash
-source ros2_ws/install/setup.bash
-export LIDAR_ROBOT_ROOT="$PWD" PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
-export ROS_DOMAIN_ID=83 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-unset ROS_STATIC_PEERS EE403W_VALIDATED_GEOMETRY_FILE
-export RUN="$HOME/rover-runs/physical-feedback-v3-01"
-mkdir -p "$RUN"
-```
-
-With motor power disconnected:
-
-```bash
-python3 -c 'from lidar_robot.wheel_feedback import FEEDBACK_PROFILE; assert FEEDBACK_PROFILE == "wheel-feedback-v3"; print(FEEDBACK_PROFILE)'
-git rev-parse HEAD | tee "$RUN/commit.txt"
-./scripts/test.sh all
-```
-
-The changed runtime module and calibration tool run from source. The
-existing install overlay and Uno firmware are sufficient.
-
-### Run the consolidated retest
-
-Use a clear lane and a second operator at the power disconnect. After
-explicit powered authorization, start the calibration graph:
-
-```bash
-EE403W_WHEEL_FEEDBACK=1 EE403W_PHYSICAL_MOTION_TRACE=1 \
-  ros2 launch robot_bringup physical_nav.launch.py \
-  config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
-  enable_motion:=true manual_slam_validated:=true calibration_only:=true \
-  2>&1 | tee "$RUN/calibration.log"
-```
-
-In the operator terminal, run the four low-speed cases first. Each pulse
-lasts one second, requires separate authorization, records a bag and
-confirms STOP/DISARM. The batch stops on the first failure.
-
-```bash
-./scripts/calibrate_physical.sh batch "$RUN/pulses" --seconds 1 \
-  --trial ccw-low:left:0.08 --trial cw-low:right:0.08 \
-  --trial forward-low:forward:0.01 --trial reverse-low:reverse:0.015
-```
-
-Require paired wheel motion after the assist, signed motion that matches
-the request, and confirmed STOP/DISARM. Review the startup and settled
-peaks, drift, stopping distance and yaw before proceeding. If there is
-a stall, excess excursion or loss of clearance, keep the bag and
-stop the sequence. A post-assist stall calls for inspecting the holding
-response before changing breakaway torque. Keep this command ready:
-
-```bash
-ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
-```
-
-For full deployment evidence, rerun the batch with no selectors. It skips
-the four matching passing receipts and runs the four speed-cap points.
-Use the same surface, loading and battery conditions for the stopping
-review. The batch requires the final routed command to reach each
-selected calibration speed.
-
-```bash
-./scripts/calibrate_physical.sh batch "$RUN/pulses" --seconds 1
-./scripts/calibrate_physical.sh draft "$RUN/validated-geometry-feedback-draft.json" \
-  "$RUN"/pulses/*/result.json
-```
-
-Keep the v2 CW receipt as comparative evidence for the same CW policy.
-The v2 CCW failure and older open-loop receipts support the diagnosis
-and selection of starting duties. Only passing v3 receipts satisfy
-v3 batch resume and the physical stopping profile. Existing geometry,
-LiDAR coverage and watchdog evidence remains applicable where the
-hardware and conditions are unchanged. Loaded stopping and final
-approval must cover the new controller.
 
 ## Transfer and build
 
@@ -297,7 +321,7 @@ DISARM. Continue with the remaining presets using the same directory:
 
 The second command reuses valid matching receipts and asks for
 `AUTHORIZE` before each remaining pulse. It tests 0.08 rad/s in both
-turn directions, 0.01 m/s forward, 0.015 m/s reverse, and the four
+turn directions, 0.025 m/s forward, 0.020 m/s reverse, and the four
 full-cap directions.
 After inspecting a failure, select the same label with `--trial`.
 Use `--retest` for an independent repeat of a previously passing trial.
