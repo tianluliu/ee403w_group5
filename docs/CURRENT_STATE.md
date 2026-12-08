@@ -6,6 +6,11 @@ This document summarizes what the repository currently does and what remains for
 
 ## Final physical demonstration
 
+The manual launch defaults to collision protection. An explicit supervised
+mode provides operator advisory warnings in a segregated demonstration area
+with a spotter, while retaining scan/TF fail-safe stopping and V5 watchdogs.
+Commissioning remains protected, and no faster profile was approved.
+
 The V5 WASD profile remains the default. The Mac GUI can export
 the original occupancy grid and metadata after acknowledged DISARM.
 Faster manual limits and tighter directional stop bounds require

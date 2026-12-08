@@ -89,6 +89,7 @@ class Controller:
         self.note = tk.StringVar()
         self.host = tk.StringVar(value="lidarbot.local")
         self.link = tk.StringVar(value="Disconnected")
+        self.mode = tk.StringVar(value="Rover mode unknown")
         self.telemetry = tk.StringVar(value="Motor status unknown")
         self.warning = tk.StringVar()
         self.map_name = tk.StringVar(value=default_name())
@@ -109,6 +110,8 @@ class Controller:
         ttk.Button(panel, text="Disconnect", command=self.disconnect).grid(row=0, column=3)
         ttk.Label(panel, textvariable=self.link).grid(row=1, column=0, columnspan=4, sticky="w", pady=5)
         ttk.Button(panel, text="Enable motors", command=self.enable).grid(row=2, column=0, columnspan=2, sticky="w")
+        self.mode_label = ttk.Label(panel, textvariable=self.mode)
+        self.mode_label.grid(row=2, column=2, columnspan=2, sticky="e")
         keypad = ttk.Frame(panel, padding=(0, 10))
         keypad.grid(row=3, column=0, columnspan=4)
         for key, label, row, col in (("w", "W  Forward", 0, 1), ("s", "S  Reverse", 1, 1),
@@ -165,6 +168,7 @@ class Controller:
         self.last_status = None
         self.last_notice = ""
         self.link.set("Connecting over SSH…")
+        self.mode.set("Rover mode unknown")
         self.window.focus_set()
 
     def _write(self, data):
@@ -315,7 +319,13 @@ class Controller:
         self.telemetry.set(f"Uno {status['mcu']}  |  Session {self.state}\n"
                            f"Command {linear:+.3f} m/s  {angular:+.2f} rad/s\n"
                            f"Collision output {safe_v:+.3f} m/s  {safe_w:+.2f} rad/s  |  {status['collision']}")
-        warnings = (status["fault"], status["blocker"], status["power"])
+        mode = status.get("manual_mode")
+        self.mode.set({
+            "supervised": "SUPERVISED · OBSTACLE WARNINGS ONLY",
+            "protected": "COLLISION PROTECTED",
+        }.get(mode, "Rover mode unknown"))
+        self.mode_label.configure(foreground="#991b1b" if mode == "supervised" else "")
+        warnings = (status["fault"], status["blocker"], status["power"], status.get("advisory", ""))
         self.warning.set("  ".join(dict.fromkeys(item for item in warnings if item and item != "OK")))
         self.add_log(status["note"])
 
@@ -331,6 +341,7 @@ class Controller:
                 self.connected = False
                 self.transport = None
                 self.link.set("Disconnected · click Connect")
+                self.mode.set("Rover mode unknown")
                 self.telemetry.set("Motor status unknown. Check Pi STOP/DISARM confirmation.")
             elif link.connected:
                 self.connected = True

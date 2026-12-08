@@ -22,6 +22,7 @@ try:
     from nav2_msgs.msg import CollisionMonitorState
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.node import Node
+    from rclpy.parameter import Parameter
     from rclpy.qos import DurabilityPolicy, QoSProfile
     from sensor_msgs.msg import LaserScan
     from std_msgs.msg import String
@@ -46,11 +47,19 @@ class FakePower:
 @unittest.skipUnless(HAVE_ROS, "Requires ROS 2 Jazzy and the base bridge overlay")
 class ManualReceiverTests(unittest.TestCase):
     def test_steady_publication_and_fail_closed_session_over_socket(self):
-        rclpy.init(domain_id=229)
+        self.exercise_manual_connection(supervised=False)
+
+    def test_supervised_advisory_keeps_operator_command_and_fault_stops(self):
+        self.exercise_manual_connection(supervised=True)
+
+    def exercise_manual_connection(self, *, supervised):
+        rclpy.init(domain_id=229 if not supervised else 230)
         directory = tempfile.TemporaryDirectory()
         power = FakePower()
         path = Path(directory.name) / ".ee403w-manual" / "control.sock"
-        receiver = ManualReceiver(socket_path=path, power=power)
+        receiver = ManualReceiver(socket_path=path, power=power, parameter_overrides=[
+            Parameter("supervised", value=supervised),
+        ])
         executor = SingleThreadedExecutor()
         executor.add_node(receiver)
         nodes = [Node(name) for name in ("fake_base", "velocity_smoother",
@@ -102,7 +111,8 @@ class ManualReceiverTests(unittest.TestCase):
                 if time.monotonic() - last_scan > 0.035:
                     last_scan = time.monotonic()
                     stamp = simulator.get_clock().now().to_msg()
-                    laser = LaserScan(ranges=[2.0])
+                    laser = LaserScan(range_min=0.05, range_max=12.0,
+                                      ranges=[0.4 if supervised else 2.0])
                     laser.header.frame_id = "laser"
                     laser.header.stamp = stamp
                     scan.publish(laser)
@@ -159,6 +169,13 @@ class ManualReceiverTests(unittest.TestCase):
 
             with patch.object(receiver, "_refresh_route", side_effect=slow_graph_query):
                 pump(float(os.environ.get("EE403W_MANUAL_STREAM_TEST_S", "3")), key="w", jitter=True)
+            status = receiver._status(time.monotonic())
+            self.assertEqual(status["manual_mode"], "supervised" if supervised else "protected")
+            self.assertEqual(status["command"], (0.05, 0.0))
+            if supervised:
+                self.assertIn("0.40 m", status["advisory"])
+            else:
+                self.assertEqual(status["advisory"], "")
             samples = [stamp for stamp, linear, _ in commands if linear == 0.05]
             self.assertGreaterEqual(len(samples), 100)
             # ROS publishes between SSH heartbeats and retains the 150 ms deadline.
@@ -182,6 +199,12 @@ class ManualReceiverTests(unittest.TestCase):
             pump(0.1)
             self.assertEqual(receiver.session.state, "disarmed")
             self.assertTrue(receiver.stop_confirmed)
+            encoders.publish(String(data=json.dumps({
+                "diagnostic_stamp_ns": receiver.disarm_ack_ns - 1,
+                "encoder_snapshot": {"state": "ARMED"},
+            })))
+            pump(0.10)
+            self.assertEqual(receiver._status(time.monotonic())["mcu"], "DISARMED")
             stops_before = events.count("stop")
             peer.sendall(b'{"event":"ssh_deadline"}\n{"event":"stop"}\n')
             pump(0.1)

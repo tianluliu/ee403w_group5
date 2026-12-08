@@ -12,8 +12,8 @@ the Pi and transfer it over SSH.
 
 ```bash
 cd ~/Documents/ee403w_physical_integration
-git bundle create ~/ee403w-demo-freeze.bundle 16f5b238dcd1a3c1f20e9e717e224b380bf5ecba..codex/physical-robot-integration
-scp ~/ee403w-demo-freeze.bundle robot@lidarbot.local:~/
+git bundle create ~/ee403w-supervised.bundle 66d29a87588e8510a5946e5bf1e8b88856180765..codex/physical-robot-integration
+scp ~/ee403w-supervised.bundle robot@lidarbot.local:~/
 ```
 
 Use the updated Mac GUI with the updated Pi receiver. On the Pi, stop
@@ -24,8 +24,8 @@ save them separately before updating.
 ```bash
 cd ~/ee403w_hardware_feedback
 git status --short
-git bundle verify ~/ee403w-demo-freeze.bundle
-git fetch ~/ee403w-demo-freeze.bundle refs/heads/codex/physical-robot-integration
+git bundle verify ~/ee403w-supervised.bundle
+git fetch ~/ee403w-supervised.bundle refs/heads/codex/physical-robot-integration
 git merge --ff-only FETCH_HEAD
 
 source /opt/ros/jazzy/setup.bash
@@ -83,9 +83,9 @@ disconnected. A preview run has no GUI control endpoint.
 Before switching, confirm that scans are visible and the map updates.
 Stop the preview launch with Ctrl-C. The bridge stays up.
 
-## 3. Start the supervised manual run
+## 3. Start protected or supervised manual driving
 
-With motor power still disconnected, start the authorized manual
+With motor power still disconnected, start the collision-protected
 stack. Its Uno starts DISARMED. Check the power LED, scan, map, and
 encoder diagnostics, then perform the stationary and wheels-clear
 checks below before placing the rover on its demonstration floor.
@@ -96,8 +96,36 @@ export EE403W_VALIDATED_GEOMETRY_FILE="$HOME/.config/ee403w/validated-geometry-v
 unset EE403W_PHYSICAL_MOTION_TRACE
 ros2 launch robot_bringup physical_manual.launch.py \
   config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
-  enable_motion:=true
+  enable_motion:=true manual_mode:=protected
 ```
+
+### Select supervised demonstration mode
+
+Use this mode in a segregated demonstration area with a spotter at the
+physical motor-power disconnect. The operator steers and stops for
+obstacles. **The rover will continue driving on a valid held command
+even when an obstacle warning is displayed.** Finish the preview and
+stop and disarm any existing manual launch before starting this one.
+
+```bash
+export EE403W_WHEEL_FEEDBACK=1
+export EE403W_VALIDATED_GEOMETRY_FILE="$HOME/.config/ee403w/validated-geometry-v5.json"
+unset EE403W_PHYSICAL_MOTION_TRACE
+ros2 launch robot_bringup physical_manual.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
+  enable_motion:=true manual_mode:=supervised
+```
+
+The GUI displays **SUPERVISED · OBSTACLE WARNINGS ONLY** and warns
+about valid LiDAR returns within 0.60 m in any direction. Collision
+Monitor still stops on invalid scan or TF data. The existing power,
+encoder, communication, focus-loss and emergency-stop checks still
+apply. To restore obstacle stopping, confirm STOP/DISARM, disconnect
+motor power, and restart with `manual_mode:=protected`. Use protected
+mode for speed commissioning. Supervised mode accepts only V5 or a
+separately approved faster profile.
+
+### Mac controller
 
 On the Mac, use a Python with Tk. `python3 -m tkinter` opens a small
 verification window. With password-only SSH, start a dedicated
@@ -131,12 +159,13 @@ disarms the rover.
 3. Verify STOP/DISARM after a brief hold, and again after focusing
    Foxglove or disconnecting. Reauthorize explicitly after either
    stop. With a target placed while stationary, confirm a forward
-   HardStop holds the rover and reverse is available with a clear
-   rear envelope. Use the cutoff if stopping is unconfirmed.
+   HardStop holds the rover in protected mode and reverse is available
+   with a clear rear envelope. In supervised mode, verify the warning with
+   motor power disconnected. Use the cutoff if stopping is unconfirmed.
 4. Drive short legs and turn in place with room around the rover.
    The GUI gives requested and permitted velocity plus obstacle or
-   fault status. HardStop and FootprintApproach decide whether a
-   direction can move. An obstacle outside those checks no longer
+   fault status. In protected mode, HardStop and FootprintApproach
+   decide whether a direction can move. An obstacle outside those checks no longer
    invokes the outer navigation slowdown. The approved turn envelope
    can still hold either rotation.
 
@@ -210,6 +239,17 @@ Collision Monitor source and TF checks remain active. This launch
 omits the planner, costmaps, explorer, navigator and recovery servers.
 
 ## Verification
+
+The supervised-mode update passed 523 Mac and ARM Jazzy unit tests
+and 20 Jazzy integration tests. In the simulated Jazzy stack, a
+0.38 m return produced an advisory while the valid forward command
+continued. Reverse and both turns retained their approved V5 caps.
+Release held zero and Space acknowledged DISARM. Removing the scan
+stream stopped and disarmed despite continued operator heartbeats.
+Map export produced PGM, YAML, and PNG while SLAM and the read-only
+Foxglove stream kept publishing. Supervised commissioning was refused
+before the hardware launch. Powered Pi acceptance remains pending.
+
 
 The previous calibration pulse checked its 150 ms gap from the same
 loop that queried the ROS graph and checked the recorder. The report

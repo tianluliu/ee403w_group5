@@ -66,10 +66,13 @@ def _stamp_ns(stamp):
 
 
 class ManualReceiver(Node):
-    def __init__(self, *, socket_path=SOCKET_PATH, power=None):
-        super().__init__("manual_receiver")
+    def __init__(self, *, socket_path=SOCKET_PATH, power=None, parameter_overrides=None):
+        super().__init__("manual_receiver", parameter_overrides=parameter_overrides)
         path = self.declare_parameter("manual_speed_profile", "").value
         commissioning = self.declare_parameter("speed_validation", False).value
+        self.supervised = self.declare_parameter("supervised", False).value
+        if self.supervised and commissioning:
+            raise ValueError("supervised mode requires approved speeds")
         self.session = ManualSession(ManualSpeed.load(path, commissioning=commissioning) if path else None)
         self.power = power or PowerMonitor()
         self.socket_path = socket_path
@@ -102,10 +105,11 @@ class ManualReceiver(Node):
         self.fault = ""
         self.mcu = "Unknown"
         self.mcu_received = -math.inf
+        self.disarm_ack_ns = 0
         self.collision = "No collision zone reported"
         self.published = self.safe_command = (0.0, 0.0)
         self.safe_at = -math.inf
-        self.scan = self.odom = None
+        self.scan = self.odom = self.advisory_scan = None
         self.output = self.create_publisher(TwistStamped, "/cmd_vel_nav", 1)
         self.prepare = self.create_client(Trigger, "/physical_base/prepare_motion")
         self.stop = self.create_client(Trigger, "/physical_base/stop")
@@ -123,13 +127,17 @@ class ManualReceiver(Node):
         self.route_done = threading.Event()
         self.route_worker = threading.Thread(target=self._poll_route, daemon=True)
         self.route_worker.start()
+        if self.supervised:
+            self.get_logger().warning("SUPERVISED MANUAL: obstacle warnings only; operator steers and stops")
         self.get_logger().info("Manual receiver ready for an authenticated SSH connection")
 
     def _scan(self, msg):
         if msg.header.frame_id == "laser" and msg.ranges:
             self.scan = msg.header.stamp, time.monotonic()
+            if self.supervised:
+                self.advisory_scan = msg
         else:
-            self.scan = None
+            self.scan = self.advisory_scan = None
 
     def _odom(self, msg):
         pose = msg.pose.pose
@@ -161,11 +169,13 @@ class ManualReceiver(Node):
 
     def _encoders(self, msg):
         data = json.loads(msg.data)
-        self.mcu = data["encoder_snapshot"]["state"]
-        self.mcu_received = time.monotonic()
+        stamp = data.get("diagnostic_stamp_ns", 0)
+        if stamp >= self.disarm_ack_ns:
+            self.mcu = (data.get("mcu_status") or data["encoder_snapshot"])["state"]
+            self.mcu_received = time.monotonic()
         if data.get("error"):
             self.fault = data["error"]
-        if self.session.state == "enabled" and data.get("diagnostic_stamp_ns", 0) >= self.prepared_after_ns:
+        if self.session.state == "enabled" and stamp >= self.prepared_after_ns:
             if data.get("encoder_hold"):
                 self._halt("Base encoder reply hold")
             elif data.get("session_revoke_reason") == "stale_cmd_without_lease":
@@ -267,6 +277,8 @@ class ManualReceiver(Node):
             self.next_status = 0.0
             if response.success:
                 self.mcu = "DISARMED"
+                self.mcu_received = now
+                self.disarm_ack_ns = self.get_clock().now().nanoseconds
             self.get_logger().info(self.note)
             if self.stop_after_pending:
                 self.stop_after_pending = False
@@ -318,6 +330,15 @@ class ManualReceiver(Node):
             self.prepare_due = now + 1.0
             self.note = "Preparing at rest"
 
+    def _proximity_advisory(self, now):
+        scan = self.advisory_scan
+        if scan is None or self.scan is None or now - self.scan[1] >= 0.75:
+            return ""
+        nearest = min((distance for distance in scan.ranges
+                       if math.isfinite(distance) and scan.range_min <= distance <= scan.range_max),
+                      default=math.inf)
+        return f"Obstacle nearby ({nearest:.2f} m from LiDAR). Steer clear." if nearest <= 0.60 else ""
+
     def _status(self, now):
         command = self.published
         safe = self.safe_command if now - self.safe_at < DEADMAN_S else (0.0, 0.0)
@@ -335,7 +356,8 @@ class ManualReceiver(Node):
         return {
             "state": self.session.state, "mcu": self.mcu if now - self.mcu_received < 2 else "Unknown",
             "command": command, "safe_command": safe, "note": self.note, "collision": collision,
-            "fault": self.fault,
+            "fault": self.fault, "manual_mode": "supervised" if self.supervised else "protected",
+            "advisory": self._proximity_advisory(now) if self.supervised else "",
             "power": self.power.status(now), "blocker": self._blocker(now),
         }
 

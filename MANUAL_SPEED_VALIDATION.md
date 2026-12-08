@@ -142,6 +142,11 @@ ros2 bag record -o "$RUN/bag" --topics \
   /physical/motion_trace /physical/base_fault /rosout
 ```
 
+Keep `manual_mode:=protected` for the entire commissioning procedure.
+The supervised launch refuses unapproved trials. After physical approval,
+the approved file can also be used with supervised mode and its segregated
+area and spotter requirements.
+
 Run the original manual launch without extra arguments for the V5
 baseline. For each higher stage, stop the previous launch and change
 only the three speed entries in the trial JSON. Start the commissioning

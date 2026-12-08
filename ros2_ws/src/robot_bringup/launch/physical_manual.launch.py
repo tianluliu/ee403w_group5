@@ -24,6 +24,10 @@ from robot_bringup.physical import (
 
 def _actions(context):
     powered = LaunchConfiguration("enable_motion").perform(context) == "true"
+    supervised = LaunchConfiguration("manual_mode").perform(context) == "supervised"
+    commissioning = LaunchConfiguration("speed_validation").perform(context) == "true"
+    if supervised and (not powered or commissioning):
+        raise ValueError("supervised mode requires powered operation at approved speeds; use protected mode for speed validation")
     path, cfg = physical_config(context, motion=powered)
     actions = [include("robot_bringup", "physical_slam.launch.py",
                        config_path=path, enable_motion=str(powered).lower())]
@@ -39,7 +43,6 @@ def _actions(context):
         frozen = Path(snapshot.name) / "profile.json"
         frozen.write_bytes(Path(speed_file).expanduser().read_bytes())
         speed_file = str(frozen)
-    commissioning = LaunchConfiguration("speed_validation").perform(context) == "true"
     speed = ManualSpeed.load(speed_file, commissioning=commissioning)
     if speed_file:
         if (cfg.limits.max_linear_mps < max(speed.forward, speed.reverse)
@@ -77,6 +80,19 @@ def _actions(context):
         [envelope.rear - envelope.margin, envelope.left + envelope.margin],
     ])
     params = RewrittenYaml(source_file=str(source), param_rewrites=rewrites, convert_types=True)
+    collision_policy = {
+        "FootprintApproach.points": footprint,
+        "polygons": ["VelocityPolygonHardStop", "FootprintApproach"],
+        # Keep publishing fresh zero decisions during ordinary holds.
+        "stop_pub_timeout": 86400.0,
+    }
+    if supervised:
+        # Leave the monitor enabled, including its scan and TF failure stop.
+        # A disabled polygon keeps the parameter a typed ROS string array.
+        collision_policy.update({
+            "polygons": ["VelocityPolygonHardStop"],
+            "VelocityPolygonHardStop.enabled": False,
+        })
     nodes = [
         Node(package="nav2_velocity_smoother", executable="velocity_smoother", name="velocity_smoother",
              parameters=[params, {"max_velocity": [speed.forward, 0.0, speed.angular],
@@ -86,15 +102,12 @@ def _actions(context):
              parameters=[{"track_width_m": cfg.drivetrain.track_width_m, "geometry_profile": profile_path,
                           "axis_only": bool(speed_file)}]),
         Node(package="nav2_collision_monitor", executable="collision_monitor", name="collision_monitor",
-             parameters=[params, {"FootprintApproach.points": footprint,
-                                  "polygons": ["VelocityPolygonHardStop", "FootprintApproach"],
-                                  # Jazzy otherwise stops publishing fresh zeros after two seconds.
-                                  # This affects only zero output, not any freshness watchdog.
-                                  "stop_pub_timeout": 86400.0}]),
+             parameters=[params, collision_policy]),
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="manual_lifecycle",
              parameters=[{"autostart": True, "node_names": ["velocity_smoother", "collision_monitor"]}]),
         Node(package="robot_base_bridge", executable="manual_receiver",
-             parameters=[{"manual_speed_profile": speed_file, "speed_validation": commissioning}]),
+             parameters=[{"manual_speed_profile": speed_file, "speed_validation": commissioning,
+                          "supervised": supervised}]),
     ]
     return actions + [
         *[RegisterEventHandler(OnProcessExit(target_action=node, on_exit=[
@@ -107,6 +120,7 @@ def _actions(context):
 def generate_launch_description():
     return LaunchDescription([
         config_argument(), motion_argument(), DeclareLaunchArgument("manual_speed_profile", default_value=""),
+        DeclareLaunchArgument("manual_mode", default_value="protected", choices=["protected", "supervised"]),
         DeclareLaunchArgument("speed_validation", default_value="false", choices=["false", "true"]),
         OpaqueFunction(function=_actions),
     ])
