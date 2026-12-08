@@ -1,10 +1,11 @@
 """Departure feasibility regressions for the physical v5 envelope."""
 
+import json
 import math
 import unittest
 
-from _bootstrap import REPO_ROOT  # noqa: F401
-from lidar_robot.directional_navigation import DirectionalPlanner, Grid
+from _bootstrap import REPO_ROOT
+from lidar_robot.directional_navigation import DirectionalPlanner, Grid, scan_clear_for_spin
 from lidar_robot.recovery_geometry import AxleEnvelope
 from lidar_robot.validated_geometry import ValidatedGeometry
 from lidar_robot.wheel_feedback import FEEDBACK_PROFILE
@@ -77,3 +78,35 @@ class DirectionalNavigationTests(unittest.TestCase):
             angle = math.tau * i / 64
             self.mark(0.40 * math.cos(angle), 0.40 * math.sin(angle))
         self.assertEqual(self.plan((0., 0., 0.), (1., 0., 0.)), ([], "no_directional_route"))
+
+    def test_recorded_startup_needs_both_scan_certified_spin_and_reachable_viewpoint(self):
+        fixture = json.loads((REPO_ROOT / "tests/fixtures/directional_startup.json").read_text())
+        recorded_grid = fixture["global_grid"]
+        cells = [value for value, count in recorded_grid.pop("rows_rle") for _ in range(count)]
+        self.grid = Grid(data=cells, **recorded_grid)
+        scan = fixture["scan"]
+        ranges = [math.inf if r is None else r for r in scan["ranges"]]
+        parameters = dict(increment=scan["angle_increment"], minimum=scan["range_min"], maximum=scan["range_max"],
+                          laser_offset=0.0, radius=self.turns[1].clearance_radius + self.profile.envelope.margin)
+        self.assertTrue(scan_clear_for_spin(ranges, **parameters))
+        too_close = list(ranges)
+        too_close[200] = 0.76
+        self.assertFalse(scan_clear_for_spin(too_close, **parameters))
+        blind = list(ranges)
+        blind[100:114] = [math.inf] * 14
+        self.assertFalse(scan_clear_for_spin(blind, **parameters))
+
+        for goal in fixture["goals"]:
+            start = tuple(fixture["start"])
+            self.assertEqual(self.plan(start, goal), ([], "no_directional_route"))
+            self.assertEqual(self.plan(start, goal, verified_spin=True), ([], "no_directional_route"))
+            path, reason = self.plan(start, goal, verified_spin=True, frontier_viewpoint=True)
+            self.assertEqual(reason, "clear")
+            viewpoint = path[-1]
+            self.assertLessEqual(math.dist(viewpoint[:2], goal[:2]), 0.26)
+            self.assertGreater(math.dist(viewpoint[:2], start[:2]), 0.25)
+            self.assertEqual(self.plan(start, viewpoint, verified_spin=True)[1], "clear")
+
+        self.grid.data[:] = [-1] * len(cells)
+        self.assertEqual(self.plan(start, fixture["goals"][0], verified_spin=True, frontier_viewpoint=True),
+                         ([], "no_directional_route"))

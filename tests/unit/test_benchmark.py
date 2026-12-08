@@ -66,6 +66,7 @@ class SupervisorObservationTests(unittest.TestCase):
 
     def node(self):
         import ast
+        import copy
         import time
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -84,7 +85,8 @@ class SupervisorObservationTests(unittest.TestCase):
                     "_cancel_faulted_goal", "_on_fault_stop", "_on_nav_goal_response", "_on_nav_result",
                     "_publish_goal_keepalive", "_end_navigation", "_finish_nav_result", "_physical_timing_event",
                     "_cleanup_suppressed", "_is_suppressed", "_escape_pose", "_enter_trapped",
-                    "_alternative_after_stop", "_on_recovery_event", "_path_points"}
+                    "_alternative_after_stop", "_on_recovery_event", "_path_points",
+                    "_directional_planning_error", "_directional_planning_failed", "_stop_after_planning"}
         cls.body = [n for n in cls.body if isinstance(n, ast.Assign)
                     or isinstance(n, ast.FunctionDef) and n.name in selected]
         cls.bases = []
@@ -94,7 +96,7 @@ class SupervisorObservationTests(unittest.TestCase):
         import math
         from lidar_robot.exploration import clear_frontier_start
         from lidar_robot.recovery_geometry import departure_heading, meaningful_displacement
-        namespace = {"json": json, "meaningful_displacement": meaningful_displacement, "departure_heading": departure_heading,
+        namespace = {"copy": copy, "json": json, "meaningful_displacement": meaningful_displacement, "departure_heading": departure_heading,
                      "Time": SimpleNamespace, "stamp_ns": lambda stamp: stamp, "time": time, "math": math, "Bool": SimpleNamespace,
                      "clear_frontier_start": clear_frontier_start,
                      "Trigger": SimpleNamespace(Request=SimpleNamespace), "String": SimpleNamespace,
@@ -102,11 +104,19 @@ class SupervisorObservationTests(unittest.TestCase):
                      "BackUp": SimpleNamespace(Result=SimpleNamespace(
                          UNKNOWN=710, TIMEOUT=711, TF_ERROR=712, COLLISION_AHEAD=714)),
                      "NavigateToPose": SimpleNamespace(Goal=SimpleNamespace),
-                     "result_fields": lambda _: {}}
+                     "ComputePathToPose": SimpleNamespace(Result=type("Result", (SimpleNamespace,), dict(
+                         TIMEOUT=207, NO_VALID_PATH=208, START_OCCUPIED=205, GOAL_OCCUPIED=206))),
+                     "result_fields": lambda _: {},
+                     "_quaternion_to_yaw": lambda orientation: orientation.yaw}
         exec(compile(module, str(path), 'exec'), namespace)
         node = namespace['ExplorerNode']()
         node._benchmark = None
         node._recovery_succeeded = False
+        node._directional_frontiers = False
+        node._directional_rejections = []
+        node._directional_failures = 0
+        node._transient_planning_failures = 0
+        node._validation_deadline = None
         node._axle_frontier_geometry = None
         node._evaluation_pub = None
         node._last_completion_sample = None
@@ -560,6 +570,51 @@ class PhysicalExplorerServiceTests(unittest.TestCase):
         node._poll_motion_request()
         node._nav_client.send_goal_async.assert_called_once()
         self.assertEqual(node._state, node.NAVIGATING)
+
+    def test_directional_validation_keeps_grid_rounding_out_of_dispatched_goal(self):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        def stamped(x, yaw):
+            return SimpleNamespace(pose=SimpleNamespace(
+                position=SimpleNamespace(x=x, y=0.0), orientation=SimpleNamespace(yaw=yaw)))
+
+        for endpoint, expected in ((stamped(0.94, 0.3), 1.0), (stamped(0.82, 0.2), 0.82)):
+            node = self.node()
+            node._directional_frontiers = True
+            node._latched_goal = stamped(1.0, 0.3)
+            node._prepare_client = Mock()
+            node._prepare_validated_goal = Mock()
+            reply = Future()
+            reply.set_result(SimpleNamespace(status=4, result=SimpleNamespace(
+                path=SimpleNamespace(poses=[endpoint]))))
+            node._on_path_result(reply)
+            node._prepare_validated_goal.assert_called_once()
+            self.assertEqual(node._latched_goal.pose.position.x, expected)
+
+    def test_directional_rejection_and_transient_retries_stop_without_preparing(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        node = self.node()
+        node._directional_frontiers = True
+        node._stop_client = Mock()
+        node._request_motion = Mock()
+        rejected = SimpleNamespace(pose=SimpleNamespace(position=SimpleNamespace(x=-1.41, y=-0.23)))
+        node._latched_goal = rejected
+        node._directional_planning_failed(SimpleNamespace(error_code=208, error_msg="no directional route"))
+        self.assertTrue(node._is_suppressed(rejected))
+        node._request_motion.assert_not_called()
+
+        for _ in range(3):
+            node._directional_planning_error("global costmap unavailable")
+        client, stopped = node._request_motion.call_args.args
+        self.assertIs(client, node._stop_client)
+        self.assertEqual(node._state, node.REVOKING)
+        stopped(True, "STOP/DISARM confirmed")
+        self.assertEqual(node._state, node.TRAPPED)
+        self.assertEqual(node._directional_rejections, [(-1.41, -0.23)])
 
     def test_physical_stationary_goal_failure_traps_only_after_stop_ack(self):
         from concurrent.futures import Future

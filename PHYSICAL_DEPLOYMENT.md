@@ -1110,3 +1110,100 @@ colcon build --symlink-install --packages-select robot_base_bridge robot_bringup
 cd ..
 source ros2_ws/install/setup.bash
 ```
+
+## Startup correction after directional-01
+
+The Pi stayed at map pose (0, 0, 0) throughout all nine validation
+requests. The bag has no navigation goal dispatch, no final velocity
+samples, and no recovery command. The first request hit the search
+deadline after 1.018 s. The next eight returned no directional route
+in 0.358–0.915 s. The archived input snapshots reproduced the rejection
+for all nine requests with a larger offline search budget.
+
+The startup SLAM map stayed at 1,912 free, 166 occupied, and 3,142
+unknown cells at 0.05 m resolution. At the validation requests the
+recorded pose age was 0.008–0.036 s, global costmap age 0.285–1.313 s,
+and scan age 0.110–0.187 s. The two repeated goals reconstructed from
+the SLAM grid and frontier ranking were (−1.412, −0.235, +2.672 rad)
+and (−0.562, −0.185, −2.467 rad).
+
+The start was about 12 mm east and 15 mm south of its lattice centre.
+A forward step was available. Both rearward approaches required a
+larger turn. On that turn, the padded lattice mask put lethal side-wall
+cells at y ≈ −0.785 m and +0.815 m inside the rotating slowdown square.
+The actual closest laser return was 0.809 m to the precision of the
+recording. The square's corner radius is 0.778 m. The map already
+covered the complete padded body sweep at the start. Allowing unknown
+cells as an offline counterfactual still left both routes infeasible.
+With the start turn cleared, the original goal positions and headings
+still lacked a feasible approach. The existing 0.43 m frontier standoff
+is retained.
+
+The physical planner can resolve the discrepancy only at its live
+start pose. It requires a fresh 360° scan, timestamped odom TF, no
+missing angular sector of 0.08 rad or more, and clearance
+outside the full turn envelope plus the approved body margin and beam
+spacing. It independently checks the entire padded body disk against
+occupied and unknown map cells. The existing signed stop, directional
+checks, and Collision Monitor still apply to the rest of the path.
+An explicit frontier-validation request can return a safe viewing pose
+within 0.26 m of the requested goal, with a similar viewing direction
+and at least 0.15 m of progress toward it. The original goal takes
+priority when feasible. The explorer adopts a genuine substitute and
+retains original goals through ordinary grid rounding.
+
+The explorer treats timeouts and unavailable inputs as transient. It
+does not suppress the goal for a transient failure. It skips geometrically
+rejected viewpoints while the SLAM geometry remains the same, and
+requests STOP/DISARM if that exhausts the candidates, three transient
+failures occur consecutively, or six total validation failures occur in
+the same planning episode. Confirmed stop ends in TRAPPED rather than
+COMPLETE. A planner reply received after its request deadline cannot
+prepare motion.
+
+### Reproduce the recorded startup
+
+From a built Jazzy overlay, use the actual approved V5 profile and an
+isolated test domain. The fixture preserves the recorded SLAM grid and
+initial 180° LiDAR scan. Once moving, its scans come from wall segments
+reconstructed from the actual returns. It runs the physical explorer
+and the same Nav2 governor, Collision Monitor and recovery endpoints as
+the other scenes. It checks the first frontier and confirmed stop. Coverage of the real room remains a live hardware measurement.
+
+```bash
+export ROS_DOMAIN_ID=229 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+profile="$HOME/Documents/ee403w_calibration/recovery-01/validated-geometry-v5.json"
+taskset -c 0 python3 tests/replay_physical_navigation.py "$profile" startup /tmp/physical-replay-startup
+```
+
+The single-core ARM Jazzy replay turned from the recorded start,
+reached its first frontier after 1.12 m of displacement, and confirmed
+STOP/DISARM with zero contacts. Its 55 planner requests took 41 ms
+median, 461 ms p95, and 562 ms maximum. Planner CPU time was 5.43 s
+over 49.4 s elapsed, with about 97 MiB peak RSS. This is host
+qualification under CPU affinity, with Pi timing still a live check.
+
+The reconstructed corner recovered through a 0.154 m reverse and a
+distinct departure. Doorway and corridor targets succeeded. The
+furnished exploration completed with 97.54% independently measured
+free-area coverage. The trapped scene stayed still and returned code
+714. Every check ended stationary with zero contacts.
+
+### Incremental Pi deployment
+
+Use the Mac push and Pi commands in the preceding section. Rebuild
+only the three changed ROS packages, `robot_base_bridge robot_bringup
+robot_explorer`. Run the full suite and the installed-profile retest
+before using the updated overlay. Reuse
+the ten V5 calibration receipts, the installed approved V5 profile,
+the local 180° LiDAR setting, and `decision_period_s:=3.0`. Firmware
+and all speed, duty, watchdog and stop settings are unchanged.
+
+The supervised procedure remains the recorded corner test above.
+The additional startup pass condition is a successful
+`PhysicalFrontier` validation, a dispatched viewing pose in
+`/physical/path_feasibility`, measured progress, the frontier result
+and confirmed STOP/DISARM. The existing recording was enough to
+diagnose this failure. A powered run is the deployment acceptance
+check.

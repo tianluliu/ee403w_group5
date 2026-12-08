@@ -4,6 +4,17 @@ Software baseline: `d0dce8b` (`Add autonomous frontier exploration`).
 
 This document summarizes what the repository currently does and what remains for physical integration.
 
+## Physical startup after directional-01
+
+The Pi passed the suites at `3466962` but dispatched no goal. The
+recorded startup scene reproduced nine rejected path requests. The
+actual scan cleared the start turn, while the padded global costmap
+cells triggered a rasterization conflict. The correction checks fresh
+scan evidence and the complete known body sweep, permits a nearby safe
+viewing pose, and bounds failed validation without preparing motion.
+See [startup evidence and replay](../PHYSICAL_DEPLOYMENT.md#startup-correction-after-directional-01).
+The corrected candidate still requires supervised hardware acceptance.
+
 ## Physical departure after recovery-01
 
 The Pi confirmed three measured 0.15 m V5 retreats and the first

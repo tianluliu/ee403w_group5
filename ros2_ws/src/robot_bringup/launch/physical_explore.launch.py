@@ -40,6 +40,7 @@ def _exploration_actions(context):
         if os.environ.get("EE403W_WHEEL_FEEDBACK") == "1":
             # Leave a known-free stopping sweep between the axle goal and
             # the frontier. The extra cell covers grid discretization.
+            parameters["directional_frontiers"] = True
             parameters["standoff_m"] = max(0.20, envelope.front + envelope.margin + profile.forward_stop_m + 0.05)
         parameters.update(decision_period_s=decision, persistence_checks=2, settle_time_s=0.5,
                           failure_suppression_s=9.0,

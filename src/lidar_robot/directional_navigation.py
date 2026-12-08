@@ -27,6 +27,32 @@ def _arc_pose(start, turn, length, portion):
     return (x + travel * math.cos(yaw + half), y + travel * math.sin(yaw + half), yaw + 2 * half)
 
 
+def scan_clear_for_spin(ranges, *, increment, minimum, maximum, laser_offset, radius):
+    """Use the scan's full circular coverage to bound all turn orientations."""
+    if (not math.isfinite(increment) or not 0 < increment < 0.08
+            or not 6.2 <= len(ranges) * increment <= 6.4
+            or not math.isfinite(maximum) or not 0 <= minimum < maximum):
+        return False
+    # Subtract the scan origin's offset to cover any orientation without
+    # assuming that the laser is centred. +inf is a clear ray in /scan.
+    # Include one beam spacing at the edge of the envelope to account
+    # for the angular sampling of a rasterization-boundary return.
+    limit = radius + laser_offset + radius * math.sin(increment)
+    if maximum <= limit:
+        return False
+    gap = 0
+    for r in (*ranges, *ranges[:math.ceil(0.08 / increment)]):
+        if r == math.inf:
+            gap += 1
+            if gap * increment >= 0.08:
+                return False
+        elif limit < r <= maximum and r >= minimum:
+            gap = 0
+        else:
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class Grid:
     width: int
@@ -246,7 +272,23 @@ class DirectionalPlanner:
             self._rotations[key] = self._mask(self._turn_kernels(HEADINGS[h][0], end))
         return self._rotations[key]
 
-    def plan(self, start, goal, *, tolerance=0.08, blocked_departures=()):
+    def _spin_body_known(self, start):
+        x, y = start[:2]
+        radius = self._body.clearance_radius + self.grid.resolution / math.sqrt(2)
+        xmin, ymin = self.grid.cell(x - radius, y - radius)
+        xmax, ymax = self.grid.cell(x + radius, y + radius)
+        for j in range(ymin, ymax + 1):
+            for i in range(xmin, xmax + 1):
+                px, py = self.grid.point(i, j)
+                if math.hypot(px - x, py - y) > radius:
+                    continue
+                if (not (0 <= i < self.grid.width and 0 <= j < self.grid.height)
+                        or (self._occupied[j] | self._unknown[j]) & (1 << i)):
+                    return False
+        return True
+
+    def plan(self, start, goal, *, tolerance=0.08, blocked_departures=(),
+             verified_spin=False, frontier_viewpoint=False):
         start = tuple(start)
         sx, sy = self.grid.cell(*start[:2])
         gx, gy = self.grid.cell(*goal[:2])
@@ -258,20 +300,24 @@ class DirectionalPlanner:
         deadline = time.monotonic() + self.budget_s
         queue, cost, parent, approaches = [], {}, {}, {}
         final = None
+        fallback = None
+        goal_yaw = goal[2]
 
         def estimate(x, y):
             px, py = self.grid.point(x, y)
             return max(0.0, math.hypot(px - goal[0], py - goal[1]) - tolerance)
 
-        bins = sorted(range(len(HEADINGS)), key=lambda h: abs(heading_delta(start[2], HEADINGS[h][0])))[:2]
-        for h in bins:
+        live_spin = verified_spin and self._spin_body_known(start)
+        departure_goal_distance = math.dist(start[:2], goal[:2])
+        bins = sorted(range(len(HEADINGS)), key=lambda h: abs(heading_delta(start[2], HEADINGS[h][0])))
+        for h in bins if live_spin else bins[:2]:
             angle = HEADINGS[h][0]
             # Small alignment errors can be corrected during translation.
             # Check the forward envelope throughout the blend, including the
             # controller's minimum lookahead length.
             delta = abs(heading_delta(start[2], angle))
             aligned = delta < 0.10 and self._rolling_alignment_clear(start, angle)
-            if aligned or self._turn_clear(sx, sy, start[2], angle):
+            if live_spin or aligned or self._turn_clear(sx, sy, start[2], angle):
                 key = sx, sy, h
                 initial = abs(heading_delta(start[2], angle)) * 0.20
                 cost[key] = initial
@@ -279,7 +325,7 @@ class DirectionalPlanner:
         departure_blocked = any(math.hypot(start[0] - bx, start[1] - by) <= 0.50
                                 for bx, by, _ in blocked_departures)
         if not queue and not departure_blocked:
-            for key, length, turn in self._rolling_departures(start, bins):
+            for key, length, turn in self._rolling_departures(start, bins[:2]):
                 cost[key] = length
                 approaches[key] = [_arc_pose(start, turn, length, i / 6) for i in range(1, 6)]
                 heapq.heappush(queue, (length + 1.25 * estimate(*key[:2]), length, key))
@@ -293,8 +339,16 @@ class DirectionalPlanner:
                     abs(heading_delta(angle, goal[2])) < 0.10 or self._turn_clear(x, y, angle, goal[2])):
                 final = key
                 break
-            edges = []
             px, py = self.grid.point(x, y)
+            # Frontier validation may choose a nearby known-free viewing
+            # pose facing the same unexplored area. Normal BT replans keep
+            # their original target after the explorer adopts that pose.
+            distance = math.hypot(px - goal[0], py - goal[1])
+            viewing_error = abs(heading_delta(angle, goal[2]))
+            if (frontier_viewpoint and fallback is None and distance <= 0.26
+                    and departure_goal_distance - distance >= 0.15 and viewing_error <= 0.65 and key in parent):
+                fallback = key
+            edges = []
             reused_departure = any(
                 math.hypot(px - bx, py - by) <= 0.15 and abs(heading_delta(angle, heading)) < 0.60
                 for bx, by, heading in blocked_departures
@@ -312,12 +366,17 @@ class DirectionalPlanner:
                     cost[dest], parent[dest] = path_cost, key
                     heapq.heappush(queue, (path_cost + 1.25 * estimate(*dest[:2]), path_cost, dest))
         if final is None:
-            return [], "search_deadline" if queue else "no_directional_route"
+            if fallback is None:
+                return [], "search_deadline" if queue else "no_directional_route"
+            final = fallback
+            goal_yaw = HEADINGS[final[2]][0]
         route = []
         while final in parent:
             route.append(final)
             final = parent[final]
         route.append(final)
         points = [(*self.grid.point(x, y), HEADINGS[h][0]) for x, y, h in reversed(route)]
+        if live_spin and final[:2] == (sx, sy):
+            points[0] = (*start[:2], points[0][2])
         points = [start, *approaches.get(final, ()), *points]
-        return points + [(*points[-1][:2], goal[2])], "clear"
+        return points + [(*points[-1][:2], goal_yaw)], "clear"

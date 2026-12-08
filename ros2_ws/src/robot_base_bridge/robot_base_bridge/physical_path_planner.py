@@ -11,18 +11,19 @@ from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav2_msgs.action import ComputePathToPose
 from nav2_msgs.msg import CollisionMonitorState
 from nav_msgs.msg import OccupancyGrid, Path
+from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 from rclpy._rclpy_pybind11 import RCLError
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.task import Future
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from lidar_robot.directional_navigation import DirectionalPlanner, Grid
+from lidar_robot.directional_navigation import DirectionalPlanner, Grid, scan_clear_for_spin
 from lidar_robot.recovery_geometry import AxleEnvelope, departure_heading
 from lidar_robot.validated_geometry import ValidatedGeometry
 
@@ -38,6 +39,7 @@ class PhysicalPathPlanner(Node):
         self._forward = self._envelope("hold_forward")
         self._turns = {1: self._envelope("hold_rotate_left"), -1: self._envelope("hold_rotate_right")}
         self._grid = None
+        self._scan = None
         self._last_route = (0.0, ())
         self._last_forward = -math.inf
         self._last_hold = -math.inf
@@ -50,6 +52,7 @@ class PhysicalPathPlanner(Node):
             OccupancyGrid, "/global_costmap/costmap", self._on_grid,
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
         )
+        self.create_subscription(LaserScan, "/scan", self._on_scan, qos_profile_sensor_data)
         self.create_subscription(String, "/physical/recovery", self._on_recovery, 10)
         self.create_subscription(TwistStamped, "/cmd_vel_smoothed", self._on_command, 1)
         self.create_subscription(CollisionMonitorState, "/collision_monitor_state", self._on_collision, 10)
@@ -65,6 +68,37 @@ class PhysicalPathPlanner(Node):
 
     def _on_grid(self, grid):
         self._grid = grid
+
+    def _on_scan(self, msg):
+        self._scan = msg, time.monotonic()
+
+    def _spin_evidence(self, start_stamp):
+        sample = self._scan
+        if sample is None:
+            return "missing_scan"
+        scan, arrived = sample
+        if (scan.header.frame_id != "laser" or not math.isfinite(scan.angle_min)
+                or time.monotonic() - arrived >= 0.3 or not self._recent(scan.header.stamp, 0.3)):
+            return "stale_or_invalid_scan"
+        try:
+            # Compare the scan origin with the planned axle pose in odom.
+            # SLAM may not have published map->odom at the scan stamp yet.
+            laser = self._tf.lookup_transform("odom", "laser", Time.from_msg(scan.header.stamp)).transform
+            axle = self._tf.lookup_transform("odom", "base_link", Time.from_msg(start_stamp)).transform
+        except TransformException:
+            return "scan_tf_unavailable"
+        q = laser.rotation
+        offset = math.hypot(laser.translation.x - axle.translation.x, laser.translation.y - axle.translation.y)
+        if (not math.isfinite(offset) or abs(q.x) > 0.001 or abs(q.y) > 0.001
+                or not 0.999 <= math.hypot(q.z, q.w) <= 1.001):
+            return "invalid_scan_pose"
+        # Keep the full effective monitor radius, with the approved body
+        # uncertainty as extra clearance. The planner separately checks the
+        # full padded body disk against lethal and unknown map cells.
+        radius = max(zone.clearance_radius for zone in self._turns.values()) + self._profile.envelope.margin
+        clear = scan_clear_for_spin(scan.ranges, increment=scan.angle_increment, minimum=scan.range_min,
+                                    maximum=scan.range_max, laser_offset=offset, radius=radius)
+        return "clear" if clear else "spin_obstructed_or_incomplete_scan"
 
     def _on_command(self, msg):
         if msg.twist.linear.x > 0.0005:
@@ -98,16 +132,21 @@ class PhysicalPathPlanner(Node):
             if request.start.header.frame_id != "map":
                 raise ValueError("start outside map frame")
             pose = request.start.pose
-            return pose.position.x, pose.position.y, _yaw(pose.orientation)
-        return self._axle()
+            return (pose.position.x, pose.position.y, _yaw(pose.orientation)), None
+        transform = self._axle_transform()
+        pose = transform.transform
+        return (pose.translation.x, pose.translation.y, _yaw(pose.rotation)), transform.header.stamp
 
     def _axle(self):
+        transform = self._axle_transform().transform
+        return transform.translation.x, transform.translation.y, _yaw(transform.rotation)
+
+    def _axle_transform(self):
         transform = self._tf.lookup_transform("map", "base_link", Time())
         age = (self.get_clock().now().nanoseconds - Time.from_msg(transform.header.stamp).nanoseconds) / 1e9
         if not 0 <= age < 0.5:
             raise ValueError(f"stale map to axle transform (age={age:.3f} s)")
-        pose = transform.transform
-        return pose.translation.x, pose.translation.y, _yaw(pose.rotation)
+        return transform
 
     async def _execute(self, handle):
         # Keep DDS callbacks on the single-threaded ROS executor. A worker
@@ -140,6 +179,10 @@ class PhysicalPathPlanner(Node):
         self._diagnostics.publish(String(data=json.dumps({
             "stamp_ns": self.get_clock().now().nanoseconds, "reason": result.error_msg or "clear",
             "planning_s": time.monotonic() - began, "path_poses": len(result.path.poses),
+            "planner_id": handle.request.planner_id or "GridBased",
+            "requested_goal": [handle.request.goal.pose.position.x, handle.request.goal.pose.position.y],
+            "path_goal": ([result.path.poses[-1].pose.position.x, result.path.poses[-1].pose.position.y]
+                          if result.path.poses else None),
         })))
         if result.error_code == result.NONE:
             self._last_route = (time.monotonic(), tuple(
@@ -159,7 +202,7 @@ class PhysicalPathPlanner(Node):
             result.error_msg = reason
             return result
 
-        if request.planner_id not in ("", "GridBased"):
+        if request.planner_id not in ("", "GridBased", "PhysicalFrontier"):
             return fail(result.INVALID_PLANNER, "unknown physical planner id")
         grid = self._grid
         if grid is None or not self._recent(grid.header.stamp, 2.0):
@@ -177,7 +220,7 @@ class PhysicalPathPlanner(Node):
         tf_deadline = began + 0.08
         while True:
             try:
-                start = self._start(request)
+                start, start_stamp = self._start(request)
                 break
             except (TransformException, ValueError) as exc:
                 if request.use_start or time.monotonic() >= tf_deadline:
@@ -193,9 +236,15 @@ class PhysicalPathPlanner(Node):
         )
         blocked = [departure for marked, departure in tuple(self._blocked_departures)
                    if began - marked < 60.0]
-        route, reason = planner.plan(start, goal, blocked_departures=blocked)
+        spin = "external_start" if request.use_start else self._spin_evidence(start_stamp)
+        route, reason = planner.plan(start, goal, blocked_departures=blocked, verified_spin=spin == "clear",
+                                     frontier_viewpoint=request.planner_id == "PhysicalFrontier")
         if not route:
-            return fail(result.TIMEOUT if reason == "search_deadline" else result.NO_VALID_PATH, reason)
+            if reason == "search_deadline":
+                return fail(result.TIMEOUT, reason)
+            if spin in ("missing_scan", "stale_or_invalid_scan", "scan_tf_unavailable", "invalid_scan_pose"):
+                return fail(result.TF_ERROR, f"{reason}: {spin}")
+            return fail(result.NO_VALID_PATH, f"{reason}: {spin}")
         path = Path()
         path.header.frame_id = "map"
         path.header.stamp = self.get_clock().now().to_msg()

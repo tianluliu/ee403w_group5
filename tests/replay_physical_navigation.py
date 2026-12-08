@@ -66,12 +66,46 @@ if scene == 'furnished':
     rects = [(-0.55, -0.30, 0.85, 1.10), (0.55, 0.77, -1.18, -0.75),
              (1.62, 1.90, 0.92, 1.20)]
     start = (-0.25, 0.0, 0.42)
-exploring = scene in ('explore', 'furnished')
+startup = scene == 'startup'
+exploring = scene in ('explore', 'furnished', 'startup')
+segments = []
+if startup:
+    recording = json.loads((root / 'tests/fixtures/directional_startup.json').read_text())
+    recorded_scan = recording['scan']
+    recorded_grid = recording['slam']
+    start = tuple(recording['start'])
+    walls = (-6.0, 6.0, -6.0, 6.0)
+    rects = []
+    angle_min = recorded_scan['angle_min']
+    increment = recorded_scan['angle_increment']
+    mount_x, mount_y, mount_yaw = recorded_scan['mount']
+    returns = []
+    for index, distance in enumerate(recorded_scan['ranges']):
+        angle = angle_min + index * increment + mount_yaw
+        if distance is not None:
+            returns.append((mount_x + distance * math.cos(angle), mount_y + distance * math.sin(angle)))
+    # Reconstruct visible wall segments from adjacent measured returns.
+    chain = [returns[0]]
+    for endpoint in returns[1:]:
+        first, last = chain[0], chain[-1]
+        dx, dy = endpoint[0] - first[0], endpoint[1] - first[1]
+        length = math.hypot(dx, dy)
+        if math.dist(last, endpoint) < 0.10 and length and all(
+                abs(dx * (py - first[1]) - dy * (px - first[0])) <= 0.008 * length
+                for px, py in chain):
+            chain.append(endpoint)
+            continue
+        if len(chain) > 1:
+            segments.append((first, last))
+        chain = [last, endpoint] if math.dist(last, endpoint) < 0.10 else [endpoint]
+    if len(chain) > 1:
+        segments.append((chain[0], chain[-1]))
+
 if scene == 'corner':
     rects = [(.50, 1.70, -.8,-.49)]
     start = (-.15,0,-.20)
 
-if scene not in ('recorded', 'mirrored', 'trapped', 'doorway', 'corridor', 'corner', 'explore', 'furnished'):
+if scene not in ('recorded', 'mirrored', 'trapped', 'doorway', 'corridor', 'corner', 'explore', 'furnished', 'startup'):
     raise ValueError("unknown physical replay scene")
 if not (200 <= int(os.environ.get("ROS_DOMAIN_ID", "0")) <= 230
         and os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") == "LOCALHOST"
@@ -92,6 +126,15 @@ last_lease = 0.0
 armed = not exploring
 completed = False
 stop_count = 0
+nav_successes = 0
+
+def navigation_event(msg):
+    global nav_successes
+    event = json.loads(msg.data)
+    if event.get('event') == 'navigate_to_pose_finished' and event.get('status') == 4:
+        nav_successes += 1
+
+node.create_subscription(String, '/physical/frontier_timing', navigation_event, 10)
 readiness = node.create_publisher(String, '/physical/timing', 1)
 
 def authorized(msg):
@@ -183,6 +226,14 @@ def raycast(x,y,c,s):
         sy = sorted(((d-y)/s,(e-y)/s)) if s else [-math.inf,math.inf]
         lo,hi=max(cx[0],sy[0]), min(cx[1],sy[1])
         if 0 <= lo <= hi: hit=min(hit,lo)
+    for (ax, ay), (bx, by) in segments:
+        dx, dy = bx - ax, by - ay
+        cross = c * dy - s * dx
+        if abs(cross) > 1e-9:
+            ray = ((ax - x) * dy - (ay - y) * dx) / cross
+            segment = ((ax - x) * s - (ay - y) * c) / cross
+            if 0 <= segment <= 1 and 0 <= ray < hit:
+                hit = ray
     return hit
 
 def occupied(x,y):
@@ -196,8 +247,14 @@ m.info.origin.position.x=-1.85
 m.info.origin.position.y=-2.15
 m.info.origin.orientation.w=1.
 m.data=[100 if occupied(-1.85+(i+.5)*.05, -2.15+(j+.5)*.05) else 0 for j in range(86) for i in range(90)]
+if startup:
+    m.info.width = recorded_grid['width']
+    m.info.height = recorded_grid['height']
+    m.info.resolution = recorded_grid['resolution']
+    m.info.origin.position.x, m.info.origin.position.y = recorded_grid['origin']
+    m.data = [value for value, size in recorded_grid['rows_rle'] for _ in range(size)]
 truth = list(m.data)
-observed = [-1] * len(truth)
+observed = list(m.data) if startup else [-1] * len(truth)
 
 def update_map(ranges, minimum, step, maximum):
     for index, distance in enumerate(ranges):
@@ -207,8 +264,8 @@ def update_map(ranges, minimum, step, maximum):
         samples = math.ceil(min(distance, maximum) / 0.035)
         for i in range(samples + 1):
             radius = min(distance, i * 0.035)
-            x = math.floor((pose[0] + radius * c - m.info.origin.position.x) / 0.05)
-            y = math.floor((pose[1] + radius * s - m.info.origin.position.y) / 0.05)
+            x = math.floor((pose[0] + radius * c - m.info.origin.position.x) / m.info.resolution)
+            y = math.floor((pose[1] + radius * s - m.info.origin.position.y) / m.info.resolution)
             if 0 <= x < m.info.width and 0 <= y < m.info.height:
                 j = y * m.info.width + x
                 if i == samples and hit:
@@ -222,6 +279,15 @@ def contact(position):
     footprint = [(x + c*u - s*v, y + s*u + c*v) for u, v in geometry.footprint]
     if any(not(walls[0] < px < walls[1] and walls[2] < py < walls[3]) for px, py in footprint):
         return True
+    for points in segments:
+        dx, dy = points[1][0] - points[0][0], points[1][1] - points[0][1]
+        for ax, ay in ((c, s), (-s, c), (-dy, dx)):
+            rover = [px * ax + py * ay for px, py in footprint]
+            obstacle = [px * ax + py * ay for px, py in points]
+            if max(rover) < min(obstacle) or max(obstacle) < min(rover):
+                break
+        else:
+            return True
     for west, east, south, north in rects:
         obstacle = [(west, south), (west, north), (east, south), (east, north)]
         for ax, ay in ((1., 0.), (0., 1.), (c, s), (-s, c)):
@@ -298,7 +364,7 @@ try:
         node_names=['planner_server','controller_server','velocity_smoother','collision_monitor','bt_navigator'])}})
     if exploring:
         run('robot_explorer','explorer_node',{'explorer': {'ros__parameters': {
-            'autonomous': True, 'clearance_m': geometry.envelope.clearance_radius,
+            'autonomous': True, 'directional_frontiers': True, 'clearance_m': geometry.envelope.clearance_radius,
             'axle_frontier_geometry': json.dumps(astuple(geometry.envelope)),
             'standoff_m': geometry.envelope.front + geometry.envelope.margin + geometry.forward_stop_m + .05,
             'decision_period_s': 3.0, 'persistence_checks': 2, 'settle_time_s': 0.5,
@@ -344,11 +410,27 @@ try:
             l.angle_max=l.angle_min+l.angle_increment*719
             l.range_min=.05
             l.range_max=8.
-            l.ranges=[raycast(*pose[:2],math.cos(pose[2] + i*l.angle_increment), math.sin(pose[2] + i*l.angle_increment)) for i in range(720)]
-            if exploring:
+            if startup:
+                l.angle_min = recorded_scan['angle_min']
+                l.angle_increment = recorded_scan['angle_increment']
+                l.angle_max = l.angle_min + l.angle_increment * (len(recorded_scan['ranges']) - 1)
+                l.range_max = recorded_scan['range_max']
+                if math.dist(pose[:2], start[:2]) < 0.002:
+                    recorded = recorded_scan['ranges']
+                    shift = round((pose[2] - start[2]) / l.angle_increment) % len(recorded)
+                    l.ranges = [r if r is not None else math.inf for r in recorded[shift:] + recorded[:shift]]
+                else:
+                    angles = [pose[2] + math.pi + l.angle_min + i * l.angle_increment
+                              for i in range(len(recorded_scan['ranges']))]
+                    l.ranges = [raycast(*pose[:2], math.cos(a), math.sin(a)) for a in angles]
+            else:
+                angles = [pose[2] + i * l.angle_increment for i in range(720)]
+                l.ranges = [raycast(*pose[:2], math.cos(a), math.sin(a)) for a in angles]
+            if exploring and not startup:
                 update_map(l.ranges, l.angle_min, l.angle_increment, 1.8)
                 l.range_max = 1.8
                 l.ranges = [distance if distance <= l.range_max else math.inf for distance in l.ranges]
+            if exploring:
                 readiness.publish(String(data=json.dumps(dict(ready=now-started > 9, waiting=['startup'],
                         ros_now_ns=stamp.sec * 1_000_000_000 + stamp.nanosec))))
             scan.publish(l)
@@ -378,6 +460,8 @@ try:
         if result is not None and result.done() and terminal is None:
             terminal=now
             print('result',result.result(),flush=True)
+        if startup and not armed and nav_successes and terminal is None:
+            terminal = now
         if completed and terminal is None:
             terminal = now
         if terminal is not None:
@@ -392,6 +476,11 @@ try:
                        p95_ms=round(timing[math.ceil(0.95 * len(timing)) - 1], 1),
                        peak_ms=round(max(timing), 1), rss_peak_kib=int(rss.split()[1]),
                        planner_cpu_s=cpu_s, wall_s=round(now-started, 1)), flush=True)
+            if startup:
+                displacement = math.dist(pose[:2], start[:2])
+                print(dict(scene=scene, contacts=contacts, stationary=v == Twist(),
+                           displacement=displacement, successful_frontiers=nav_successes, stop_confirmations=stop_count))
+                sys.exit(0 if contacts == 0 and nav_successes and stop_count and displacement >= 0.25 else 1)
             if exploring:
                 coverage = sum(a == 0 and b != -1 for a, b in zip(truth, observed)) / truth.count(0)
                 print(dict(scene=scene, contacts=contacts, stationary=v == Twist(), complete=completed,

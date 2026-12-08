@@ -231,6 +231,12 @@ class ExplorerNode(Node):
         if bool(self._readiness_topic) != bool(revoke_service) or (
                 self._readiness_topic and self._prepare_client is None):
             raise ValueError("runtime readiness requires prepare, stop and revoke services")
+        self._directional_frontiers = self.declare_parameter("directional_frontiers", False).value
+        self._directional_map = None
+        self._directional_rejections = []
+        self._directional_failures = 0
+        self._transient_planning_failures = 0
+        self._validation_deadline = None
         self._physical_snapshot = None
         self._readiness_wait_started = None
         self._evaluation_pub = None
@@ -531,6 +537,9 @@ class ExplorerNode(Node):
         x = pose.pose.position.x
         y = pose.pose.position.y
 
+        if self._directional_frontiers and any(
+                math.hypot(x - rx, y - ry) <= 0.15 for rx, ry in self._directional_rejections):
+            return True
         return any(
             math.hypot(x - sx, y - sy)
             <= self._suppression_radius_m
@@ -795,6 +804,11 @@ class ExplorerNode(Node):
 
         grid_yaw = (_quaternion_to_yaw(transform.transform.rotation)
                     - _quaternion_to_yaw(msg.info.origin.orientation))
+        if self._directional_frontiers:
+            old_map = self._directional_map
+            if old_map is not None and (msg.info.origin != old_map.info.origin or msg.data != old_map.data):
+                self._directional_rejections.clear()
+            self._directional_map = msg
         clusters, usable = self._frontier_choices(
             msg, grid, robot_cell, robot_offset, grid_yaw, clusters, ranked)
 
@@ -810,6 +824,9 @@ class ExplorerNode(Node):
         if not usable:
             if self._alternate:
                 self._enter_trapped("no alternate frontier after geometric recovery rejected")
+                return
+            if self._directional_frontiers and self._directional_rejections and not self._suppressed:
+                self._stop_after_planning("no usable frontier after directional route rejection")
                 return
             if clusters:
                 self._handle_no_usable_frontiers(len(clusters), known_count)
@@ -1010,9 +1027,10 @@ class ExplorerNode(Node):
         if not self._path_client.wait_for_server(
             timeout_sec=0.0
         ):
-            self.get_logger().warning(
-                "ComputePathToPose server is not ready"
-            )
+            if self._directional_frontiers:
+                self._directional_planning_error("ComputePathToPose server is not ready")
+                return
+            self.get_logger().warning("ComputePathToPose server is not ready")
             self._set_state(self.SETTLING, "planner_unavailable")
             self._observe("planner_unavailable")
             self._resume_after = time.monotonic() + 1.0
@@ -1025,50 +1043,60 @@ class ExplorerNode(Node):
             self._latched_goal
         )
         request.use_start = False
+        if self._directional_frontiers:
+            request.planner_id = "PhysicalFrontier"
 
         self.get_logger().info(
             "Validating frontier with Nav2 planner"
         )
 
         self._observe("planner_request")
-        future = self._path_client.send_goal_async(
-            request
-        )
-        future.add_done_callback(
-            self._on_path_goal_response
-        )
+        try:
+            future = self._path_client.send_goal_async(request)
+        except Exception as exc:
+            if self._directional_frontiers:
+                self._directional_planning_error(str(exc))
+            else:
+                self._fail_latched_goal(f"path request failed: {exc}")
+            return
+        self._validation_deadline = time.monotonic() + 2.0 if self._directional_frontiers else None
+        attempt = self._attempt_id
+        future.add_done_callback(lambda done: self._on_path_goal_response(done, attempt))
 
-    def _on_path_goal_response(self, future) -> None:
-        if self._state in (self.PHYSICAL_FAULT, self.TRAPPED):
+    def _on_path_goal_response(self, future, attempt) -> None:
+        if self._state != self.VALIDATING or self._attempt_id != attempt:
             return
         try:
             goal_handle = future.result()
         except Exception as exc:
-            self._fail_latched_goal(
-                f"path request failed: {exc}"
-            )
+            if self._directional_frontiers:
+                self._directional_planning_error(str(exc))
+            else:
+                self._fail_latched_goal(f"path request failed: {exc}")
             return
-
         if not goal_handle.accepted:
-            self._fail_latched_goal(
-                "planner rejected path request"
-            )
+            if self._directional_frontiers:
+                self._directional_planning_error("planner rejected path request")
+            else:
+                self._fail_latched_goal("planner rejected path request")
             return
-
         result_future = goal_handle.get_result_async()
         result_future.add_done_callback(
-            self._on_path_result
+            lambda done: self._on_path_result(done)
+            if self._state == self.VALIDATING and self._attempt_id == attempt else None
         )
 
     def _on_path_result(self, future) -> None:
         if self._state in (self.PHYSICAL_FAULT, self.TRAPPED):
             return
+        self._validation_deadline = None
         try:
             wrapped = future.result()
         except Exception as exc:
-            self._fail_latched_goal(
-                f"path result failed: {exc}"
-            )
+            if self._directional_frontiers:
+                self._directional_planning_error(str(exc))
+            else:
+                self._fail_latched_goal(f"path result failed: {exc}")
             return
 
         self._observe("planner_result", status=wrapped.status, **result_fields(wrapped.result))
@@ -1079,9 +1107,10 @@ class ExplorerNode(Node):
             != GoalStatus.STATUS_SUCCEEDED
             or not path.poses
         ):
-            self._fail_latched_goal(
-                "Nav2 could not produce a usable path"
-            )
+            if self._directional_frontiers:
+                self._directional_planning_failed(wrapped.result)
+            else:
+                self._fail_latched_goal("Nav2 could not produce a usable path")
             return
 
         if self._alternate:
@@ -1095,6 +1124,21 @@ class ExplorerNode(Node):
                 return
             self._alternate = None
             self.get_logger().info("Accepted distinct alternate departure after confirmed DISARM")
+        if self._directional_frontiers:
+            returned = path.poses[-1]
+            original = self._latched_goal.pose
+            offset = math.hypot(returned.pose.position.x - original.position.x,
+                                returned.pose.position.y - original.position.y)
+            yaw_change = math.remainder(
+                _quaternion_to_yaw(returned.pose.orientation) - _quaternion_to_yaw(original.orientation), math.tau)
+            # Keep ordinary costmap rounding out of the dispatched goal.
+            # Applying planner tolerance at each action would shorten the
+            # route once during validation and a second time during Nav2.
+            if offset > 0.080001 or abs(yaw_change) > 1e-5:
+                self._latched_goal = copy.deepcopy(returned)
+            self._directional_rejections.clear()
+            self._directional_failures = 0
+            self._transient_planning_failures = 0
         self.get_logger().info(
             f"Path validated with {len(path.poses)} poses"
         )
@@ -1103,6 +1147,44 @@ class ExplorerNode(Node):
             self._start_navigation()
         else:
             self._prepare_validated_goal()
+
+    def _directional_planning_error(self, message):
+        self._directional_planning_failed(
+            ComputePathToPose.Result(error_code=ComputePathToPose.Result.TIMEOUT, error_msg=message))
+
+    def _directional_planning_failed(self, result):
+        self._validation_deadline = None
+        code, reason = result.error_code, result.error_msg
+        detail = f"Directional planner rejected path with code {code}, {reason}"
+        self.get_logger().warning(detail)
+        self._observe("failure", reason=detail, phase=self._state)
+        self._directional_failures += 1
+        if code in (ComputePathToPose.Result.NO_VALID_PATH, ComputePathToPose.Result.START_OCCUPIED,
+                    ComputePathToPose.Result.GOAL_OCCUPIED):
+            goal = self._latched_goal.pose.position
+            self._directional_rejections.append((goal.x, goal.y))
+            self._transient_planning_failures = 0
+        else:
+            self._transient_planning_failures += 1
+        if self._transient_planning_failures >= 3 or self._directional_failures >= 6:
+            self._stop_after_planning(detail)
+            return
+        self._latched_goal = None
+        self._reset_candidate()
+        self._set_state(self.SETTLING, "directional_validation_failed")
+        self._resume_after = time.monotonic() + self._settle_time_s
+
+    def _stop_after_planning(self, reason):
+        self._alternate = None
+        self._set_state(self.REVOKING, "awaiting_planning_stop")
+
+        def stopped(success, message):
+            if success:
+                self._enter_trapped(reason)
+            else:
+                self._on_physical_base_fault(String(data=f"planning STOP/DISARM unconfirmed: {message}"))
+
+        self._request_motion(self._stop_client, stopped)
 
     def _prepare_validated_goal(self):
         if not self._physical_graph_ready():
@@ -1148,6 +1230,8 @@ class ExplorerNode(Node):
         self._motion_request = (client, future, time.monotonic() + 2.0, done)
 
     def _poll_motion_request(self):
+        if self._validation_deadline is not None and time.monotonic() >= self._validation_deadline:
+            self._directional_planning_error("planner action response deadline expired")
         if self._alternate and time.monotonic() >= self._alternate[2]:
             self._enter_trapped("no distinct alternate path before the stationary planning deadline")
         if self._motion_request is None:
