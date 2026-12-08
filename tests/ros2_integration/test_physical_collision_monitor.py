@@ -17,8 +17,8 @@ try:
     from action_msgs.msg import GoalStatus
     from ament_index_python.packages import PackageNotFoundError, get_package_prefix, get_package_share_directory
     from geometry_msgs.msg import Point32, PolygonStamped, PoseStamped, TransformStamped, TwistStamped
-    from lifecycle_msgs.msg import Transition
-    from lifecycle_msgs.srv import ChangeState
+    from lifecycle_msgs.msg import State, Transition
+    from lifecycle_msgs.srv import ChangeState, GetState
     from nav2_msgs.action import BackUp, ComputePathToPose, FollowPath, NavigateToPose
     from nav_msgs.msg import Odometry, Path as PathMessage
     from rclpy.action import ActionClient, ActionServer
@@ -90,17 +90,54 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         node = Node("fixture", namespace=ns)
         self.addCleanup(node.destroy_node)
 
-        def activate(server):
+        def activate(server, *, spin=lambda: rclpy.spin_once(node, timeout_sec=0.05)):
             transition = node.create_client(ChangeState, f"{server}/change_state")
-            self.assertTrue(transition.wait_for_service(timeout_sec=8))
-            for step in (Transition.TRANSITION_CONFIGURE, Transition.TRANSITION_ACTIVATE):
-                req = ChangeState.Request(transition=Transition(id=step))
-                future = transition.call_async(req)
-                rclpy.spin_until_future_complete(node, future, timeout_sec=5)
-                if not (future.done() and future.result().success):
-                    log.seek(0)
-                    self.fail(log.read())
-            node.destroy_client(transition)
+            state = node.create_client(GetState, f"{server}/get_state")
+
+            def wait_until(ready, deadline):
+                while not ready() and time.monotonic() < deadline:
+                    spin()
+                return ready()
+
+            def fail(detail):
+                log.seek(0)
+                self.fail(f"{server}: {detail}\n{log.read()}")
+
+            def read_state(deadline):
+                while time.monotonic() < deadline:
+                    reply = state.call_async(GetState.Request())
+                    if wait_until(reply.done, min(deadline, time.monotonic() + 1.0)):
+                        return reply.result().current_state.id
+                    state.remove_pending_request(reply)
+                fail("get_state response timed out")
+
+            try:
+                if not wait_until(lambda: transition.service_is_ready() and state.service_is_ready(),
+                                  time.monotonic() + 8.0):
+                    fail("lifecycle services did not appear")
+                current = read_state(time.monotonic() + 8.0)
+                if current != State.PRIMARY_STATE_UNCONFIGURED:
+                    fail(f"expected an unconfigured node, observed state {current}")
+
+                for step, expected in ((Transition.TRANSITION_CONFIGURE, State.PRIMARY_STATE_INACTIVE),
+                                       (Transition.TRANSITION_ACTIVATE, State.PRIMARY_STATE_ACTIVE)):
+                    reply = transition.call_async(ChangeState.Request(transition=Transition(id=step)))
+                    deadline = time.monotonic() + 12.0
+                    wait_until(reply.done, time.monotonic() + 1.0)
+                    while time.monotonic() < deadline:
+                        # A transition can finish even when DDS loses its reply.
+                        # Check the actual state before advancing. Never resend it.
+                        current = read_state(deadline)
+                        if reply.done() and not reply.result().success:
+                            fail(f"transition {step} rejected in state {current}")
+                        if current == expected:
+                            transition.remove_pending_request(reply)
+                            break
+                    else:
+                        fail(f"transition {step} expected state {expected}, last observed {current}")
+            finally:
+                node.destroy_client(state)
+                node.destroy_client(transition)
 
         activate("collision_monitor")
 
@@ -473,12 +510,12 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
              "-r", f"/tf:=/{ns}/tf", "-r", f"/tf_static:=/{ns}/tf_static"],
             stdout=log, stderr=subprocess.STDOUT)
         self.addCleanup(stop_process, navigator)
-        executor.remove_node(node)
-        activate("bt_navigator")
-        executor.add_node(node)
+        # Keep odometry, scans, TF and recovery readiness flowing while
+        # the navigator discovers its action servers and changes state.
+        activate("bt_navigator", spin=lambda: pump(math.pi, lambda: True))
         navigate = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.addCleanup(navigate.destroy)
-        self.assertTrue(navigate.wait_for_server(timeout_sec=5))
+        pump(math.pi, navigate.server_is_ready)
 
         # Wait for fresh recovery inputs after navigator activation.
         pump(
