@@ -4,6 +4,15 @@ Software baseline: `d0dce8b` (`Add autonomous frontier exploration`).
 
 This document summarizes what the repository currently does and what remains for physical integration.
 
+## Directional planner performance after directional-02
+
+The prior directional candidate hit the 0.9 s search deadline in
+four of six recorded startup benchmark requests on the 1.2 GHz Pi 4.
+The planner now builds the same collision sweeps using row intervals,
+reuses masks for identical collision data, and bounds exact-endpoint
+search after it certifies a frontier viewpoint. See the
+[Pi benchmark and incremental update](../PHYSICAL_DEPLOYMENT.md#directional-planner-performance-after-directional-02).
+
 ## Physical startup after directional-01
 
 The Pi passed the suites at `3466962` but dispatched no goal. The

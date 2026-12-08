@@ -2,10 +2,13 @@
 
 import json
 import math
+import time
 import unittest
 
 from _bootstrap import REPO_ROOT
-from lidar_robot.directional_navigation import DirectionalPlanner, Grid, scan_clear_for_spin
+from lidar_robot.directional_navigation import (
+    HEADINGS, DirectionalPlanner, Grid, _collision_rows, _kernel, scan_clear_for_spin,
+)
 from lidar_robot.recovery_geometry import AxleEnvelope
 from lidar_robot.validated_geometry import ValidatedGeometry
 from lidar_robot.wheel_feedback import FEEDBACK_PROFILE
@@ -25,8 +28,10 @@ class DirectionalNavigationTests(unittest.TestCase):
         self.grid.data[j * self.grid.width + i] = value
 
     def plan(self, initial, goal, **options):
+        # Geometry assertions need enough time to exhaust the graph on the Pi.
+        # The standalone replay benchmark enforces the production deadline.
         return DirectionalPlanner(self.grid, self.profile, self.forward, self.turns,
-                                  budget_s=2.0).plan(initial, goal, **options)
+                                  budget_s=15.0).plan(initial, goal, **options)
 
     def test_recorded_corner_returns_force_a_different_departure_after_reverse(self):
         # Axle-relative returns at 1796717066.966 and the repeated entries.
@@ -110,3 +115,53 @@ class DirectionalNavigationTests(unittest.TestCase):
         self.grid.data[:] = [-1] * len(cells)
         self.assertEqual(self.plan(start, fixture["goals"][0], verified_spin=True, frontier_viewpoint=True),
                          ([], "no_directional_route"))
+
+
+    def test_swept_spans_match_cellwise_envelope_and_raster(self):
+        resolution = 0.05000000074505806
+        for heading, _, _ in HEADINGS:
+            for envelope, length, turn in (
+                    (self.forward, 0.11, 0.0), (self.turns[1], 0.0, -0.46),
+                    (self.profile.envelope, 0.0, 1.06)):
+                pad = resolution / math.sqrt(2) + resolution / 4
+                radius = envelope.clearance_radius + abs(length) + pad
+                reach = math.ceil(radius / resolution)
+                end = heading + turn
+                turn = end - heading
+                steps = max(1, math.ceil((abs(turn) * radius + abs(length)) * 2 / resolution))
+                expected = set()
+                for step in range(steps + 1):
+                    portion = step / steps
+                    angle = heading + turn * portion
+                    c, s = math.cos(angle), math.sin(angle)
+                    dx = length * portion * math.cos(heading)
+                    dy = length * portion * math.sin(heading)
+                    for j in range(-reach, reach + 1):
+                        for i in range(-reach, reach + 1):
+                            x, y = i * resolution - dx, j * resolution - dy
+                            if envelope.contains(c * x + s * y, -s * x + c * y, extra=pad):
+                                expected.add((i, j))
+                spans = _kernel(envelope, heading, resolution, length, end)
+                self.assertEqual({(i, j) for j, left, right in spans for i in range(left, right + 1)},
+                                 expected)
+
+        source = (0, 0, 1 << 11, 0, 0, 0)
+        width = 32
+        for outside in (False, True):
+            mask = _collision_rows(source, width, outside, spans)
+            for j, row in enumerate(mask):
+                for i in range(width):
+                    blocked = any(
+                        bool(source[j + dy] & (1 << (i + dx)))
+                        if 0 <= i + dx < width and 0 <= j + dy < len(source) else outside
+                        for dx, dy in expected
+                    )
+                    self.assertEqual(bool(row & (1 << i)), blocked)
+            self.assertIs(mask, _collision_rows(source, width, outside, spans))
+            changed = (0,) * len(source)
+            if not outside:
+                self.assertNotEqual(mask, _collision_rows(changed, width, outside, spans))
+
+    def test_expired_production_budget_is_a_timeout_not_geometric_rejection(self):
+        path, reason = self.plan((0., 0., 0.), (1., 0., 0.), deadline=time.monotonic() - 0.01)
+        self.assertEqual((path, reason), ([], "search_deadline"))

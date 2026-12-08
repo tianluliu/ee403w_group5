@@ -23,7 +23,7 @@ from rclpy.task import Future
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from lidar_robot.directional_navigation import DirectionalPlanner, Grid, scan_clear_for_spin
+from lidar_robot.directional_navigation import SEARCH_BUDGET_S, DirectionalPlanner, Grid, scan_clear_for_spin
 from lidar_robot.recovery_geometry import AxleEnvelope, departure_heading
 from lidar_robot.validated_geometry import ValidatedGeometry
 
@@ -204,9 +204,13 @@ class PhysicalPathPlanner(Node):
 
         if request.planner_id not in ("", "GridBased", "PhysicalFrontier"):
             return fail(result.INVALID_PLANNER, "unknown physical planner id")
+        input_deadline = began + 0.08
         grid = self._grid
-        if grid is None or not self._recent(grid.header.stamp, 2.0):
-            return fail(result.TIMEOUT, "physical global costmap unavailable")
+        while grid is None or not self._recent(grid.header.stamp, 2.0):
+            if time.monotonic() >= input_deadline:
+                return fail(result.TIMEOUT, "physical global costmap unavailable")
+            time.sleep(0.01)
+            grid = self._grid
         info = grid.info
         origin = info.origin
         if (grid.header.frame_id != "map" or request.goal.header.frame_id != "map"
@@ -217,13 +221,12 @@ class PhysicalPathPlanner(Node):
             return fail(result.UNKNOWN, "invalid physical costmap")
         # Let queued transforms arrive without accepting an older transform.
         # The ROS executor continues draining the listener while we wait.
-        tf_deadline = began + 0.08
         while True:
             try:
                 start, start_stamp = self._start(request)
                 break
             except (TransformException, ValueError) as exc:
-                if request.use_start or time.monotonic() >= tf_deadline:
+                if request.use_start or time.monotonic() >= input_deadline:
                     return fail(result.TF_ERROR, str(exc))
                 time.sleep(0.01)
         goal_pose = request.goal.pose
@@ -237,8 +240,14 @@ class PhysicalPathPlanner(Node):
         blocked = [departure for marked, departure in tuple(self._blocked_departures)
                    if began - marked < 60.0]
         spin = "external_start" if request.use_start else self._spin_evidence(start_stamp)
+        # Scan and odom TF can arrive in either order. Use the remainder
+        # of the existing input window without relaxing either freshness bound.
+        while spin == "scan_tf_unavailable" and time.monotonic() < input_deadline:
+            time.sleep(0.01)
+            spin = self._spin_evidence(start_stamp)
         route, reason = planner.plan(start, goal, blocked_departures=blocked, verified_spin=spin == "clear",
-                                     frontier_viewpoint=request.planner_id == "PhysicalFrontier")
+                                     frontier_viewpoint=request.planner_id == "PhysicalFrontier",
+                                     deadline=began + SEARCH_BUDGET_S)
         if not route:
             if reason == "search_deadline":
                 return fail(result.TIMEOUT, reason)

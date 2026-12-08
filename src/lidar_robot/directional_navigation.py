@@ -68,54 +68,118 @@ class Grid:
         return self.origin[0] + (x + 0.5) * self.resolution, self.origin[1] + (y + 0.5) * self.resolution
 
 
+SEARCH_BUDGET_S = 0.9
+# Once a safe viewpoint is available, prefer an exact endpoint only within
+# bounded additional graph work. Exact-only requests still exhaust the graph.
+EXACT_PREFERENCE_EXPANSIONS = 96
+
+
 @lru_cache(maxsize=512)
 def _kernel(rectangle, angle, resolution, travel=0.0, end_angle=None):
-    """Occupancy offsets conservatively intersecting a swept rectangle."""
+    """Return x spans of the same padded rectangle at every sweep sample."""
     pad = resolution / math.sqrt(2) + resolution / 4
     radius = rectangle.clearance_radius + abs(travel) + pad
     reach = math.ceil(radius / resolution)
     arc = end_angle - angle if end_angle is not None else 0.0
-    n = max(1, math.ceil((abs(arc) * radius + abs(travel)) * 2 / resolution))
-    hits = set()
-    for step in range(n + 1):
-        fraction = step / n
+    steps = max(1, math.ceil((abs(arc) * radius + abs(travel)) * 2 / resolution))
+    rows = [0] * (2 * reach + 1)
+    # Compute bounds with the same grouping as AxleEnvelope.contains.
+    margin = rectangle.margin + pad
+    rear, front = rectangle.rear - margin, rectangle.front + margin
+    right, left = rectangle.right - margin, rectangle.left + margin
+    direction_x, direction_y = math.cos(angle), math.sin(angle)
+    for step in range(steps + 1):
+        fraction = step / steps
         yaw = angle + arc * fraction
         c, s = math.cos(yaw), math.sin(yaw)
-        dx, dy = travel * fraction * math.cos(angle), travel * fraction * math.sin(angle)
+        dx, dy = travel * fraction * direction_x, travel * fraction * direction_y
+        x_min, x_max = (rear, front) if c > 0 else (front, rear)
+        y_min, y_max = (right, left) if s < 0 else (left, right)
+        inverse_c = 1.0 / c if abs(c) > 1e-15 else 0.0
+        inverse_s = -1.0 / s if abs(s) > 1e-15 else 0.0
         for j in range(-reach, reach + 1):
             y = j * resolution - dy
-            for i in range(-reach, reach + 1):
-                x = i * resolution - dx
-                if rectangle.contains(c * x + s * y, -s * x + c * y, extra=pad):
-                    hits.add((i, j))
-    return frozenset(hits)
+            # Intersect two strips with this horizontal row. Expand by
+            # one integer at each end before evaluating the original
+            # inequalities so rounding cannot exclude a boundary cell.
+            lo, hi = -reach, reach
+            along, across = s * y, c * y
+            if inverse_c:
+                lo = max(lo, math.floor(((x_min - along) * inverse_c + dx) / resolution) - 1)
+                hi = min(hi, math.ceil(((x_max - along) * inverse_c + dx) / resolution) + 1)
+            elif c == 0 and not rear <= along <= front:
+                continue
+            if inverse_s:
+                lo = max(lo, math.floor(((y_min - across) * inverse_s + dx) / resolution) - 1)
+                hi = min(hi, math.ceil(((y_max - across) * inverse_s + dx) / resolution) + 1)
+            elif s == 0 and not right <= across <= left:
+                continue
+            while lo <= hi:
+                x = lo * resolution - dx
+                if rear <= c * x + along <= front and right <= -s * x + across <= left:
+                    break
+                lo += 1
+            while hi >= lo:
+                x = hi * resolution - dx
+                if rear <= c * x + along <= front and right <= -s * x + across <= left:
+                    break
+                hi -= 1
+            if lo <= hi:
+                rows[j + reach] |= ((1 << (hi - lo + 1)) - 1) << (lo + reach)
+
+    spans = []
+    for j, bits in enumerate(rows):
+        while bits:
+            first = (bits & -bits).bit_length() - 1
+            run = bits >> first
+            count = (run ^ (run + 1)).bit_length() - 1
+            spans.append((j - reach, first - reach, first + count - 1 - reach))
+            bits &= ~(((1 << count) - 1) << first)
+    return tuple(spans)
 
 
 @lru_cache(maxsize=128)
-def _spans(offsets):
-    spans = []
-    last = None
-    for x, y in sorted(offsets, key=lambda cell: (cell[1], cell[0])):
-        if last is not None and y == last[0] and x == last[2] + 1:
-            spans[-1] = (y, last[1], x)
-        else:
-            spans.append((y, x, x))
-        last = spans[-1]
-    return tuple(spans)
+def _collision_rows(source, width, outside_blocks, spans):
+    """Dilate an immutable occupied or unknown raster by one swept kernel."""
+    height = len(source)
+    full = (1 << width) - 1
+    rows = [0] * height
+    for dy, left, right in spans:
+        first = max(0, -dy)
+        last = min(height, height - dy)
+        pad = max(0, -left)
+        border = 0
+        if outside_blocks:
+            for j in range(min(first, height)):
+                rows[j] = full
+            for j in range(max(last, 0), height):
+                rows[j] = full
+            border = ((1 << pad) - 1) | (((1 << max(0, right)) - 1) << (width + pad))
+        shift = left + pad
+        strides = []
+        size = 1
+        while size <= right - left:
+            stride = min(size, right - left + 1 - size)
+            strides.append(stride)
+            size += stride
+        for j in range(first, last):
+            bits = (source[j + dy] << pad) | border
+            for stride in strides:
+                bits |= bits >> stride
+            rows[j] |= (bits >> shift) & full
+    return tuple(rows)
 
 
 class DirectionalPlanner:
     """A bounded A* search over position and axle heading, without motor output."""
 
-    def __init__(self, grid, profile, forward_hold, turn_hold, *, budget_s=0.9):
+    def __init__(self, grid, profile, forward_hold, turn_hold, *, budget_s=SEARCH_BUDGET_S):
         self.grid = grid
         self.profile = profile
         self.forward_hold = forward_hold
         self.turn_hold = turn_hold
         self.budget_s = budget_s
-        self._full = (1 << grid.width) - 1
-        self._occupied = []
-        self._unknown = []
+        occupied_rows, stopping_rows = [], []
         for j in range(grid.height):
             offset = j * grid.width
             occupied = unknown = 0
@@ -125,62 +189,41 @@ class DirectionalPlanner:
                     occupied |= 1 << i
                 elif value < 0:
                     unknown |= 1 << i
-            self._occupied.append(occupied)
-            self._unknown.append(unknown)
+            occupied_rows.append(occupied)
+            stopping_rows.append(occupied | unknown)
+        self._occupied = tuple(occupied_rows)
+        self._stopping_occupied = tuple(stopping_rows)
         self._body = profile.envelope
         rear, front, right, left = self._body.straight_bounds(0.0, profile.forward_stop_m)
         self._straight_stop = AxleEnvelope(rear, front, right, left, 0.0)
         self._moves = {}
         self._rotations = {}
 
-    def _mask(self, kernels):
-        """Mark blocked axle cells by dilating each input bit row by kernel spans."""
-        rows = [0] * self.grid.height
-        for source, offsets in kernels:
-            for dy, left, right in _spans(offsets):
-                first = max(0, -dy)
-                last = min(self.grid.height, self.grid.height - dy)
-                if source is self._unknown:
-                    for j in range(first):
-                        rows[j] = self._full
-                    for j in range(last, self.grid.height):
-                        rows[j] = self._full
-                # Dilation by a contiguous span takes logarithmically many
-                # bit shifts. Add occupied sentinels for unknown grid edges.
-                pad = max(0, -left)
-                border = 0
-                if source is self._unknown:
-                    border = ((1 << pad) - 1) | (((1 << max(0, right)) - 1) << (self.grid.width + pad))
-                for j in range(first, last):
-                    bits = (source[j + dy] << pad) | border
-                    size = 1
-                    while size <= right - left:
-                        stride = min(size, right - left + 1 - size)
-                        bits |= bits >> stride
-                        size += stride
-                    rows[j] |= (bits >> (left + pad)) & self._full
-        return rows
+    def _mask(self, monitor_kernel, stopping_kernel):
+        occupied = _collision_rows(self._occupied, self.grid.width, False, monitor_kernel)
+        stopping = _collision_rows(self._stopping_occupied, self.grid.width, True, stopping_kernel)
+        return tuple(a | b for a, b in zip(occupied, stopping))
 
-    def _clear_at(self, x, y, source, offsets):
-        outside_blocks = source is self._unknown
-        for dx, dy in offsets:
-            i, j = x + dx, y + dy
-            if not (0 <= i < self.grid.width and 0 <= j < self.grid.height):
-                if outside_blocks:
-                    return False
-            elif source[j] & (1 << i):
+    def _clear_at(self, x, y, source, spans, *, outside_blocks):
+        for dy, left, right in spans:
+            j = y + dy
+            lo, hi = x + left, x + right
+            if outside_blocks and not (0 <= j < self.grid.height and 0 <= lo <= hi < self.grid.width):
                 return False
+            if 0 <= j < self.grid.height and hi >= 0:
+                lo = max(0, lo)
+                if source[j] & (((1 << (hi - lo + 1)) - 1) << lo):
+                    return False
         return True
 
     def _move_mask(self, h):
         if h not in self._moves:
             angle, dx, dy = HEADINGS[h]
             distance = self.grid.resolution * math.hypot(dx, dy)
-            self._moves[h] = self._mask((
-                (self._occupied, _kernel(self.forward_hold, angle, self.grid.resolution, distance)
-                 | _kernel(self._straight_stop, angle, self.grid.resolution, distance)),
-                (self._unknown, _kernel(self._straight_stop, angle, self.grid.resolution, distance)),
-            ))
+            self._moves[h] = self._mask(
+                _kernel(self.forward_hold, angle, self.grid.resolution, distance),
+                _kernel(self._straight_stop, angle, self.grid.resolution, distance),
+            )
         return self._moves[h]
 
     def _turn_kernels(self, start, end):
@@ -190,9 +233,8 @@ class DirectionalPlanner:
         body_end = end + math.copysign(stopping, direction)
         # Keep the whole signed stopping arc, including across the pi seam.
         return (
-            (self._occupied, _kernel(self.turn_hold[1 if direction > 0 else -1], start, self.grid.resolution, end_angle=end)
-             | _kernel(self._body, start, self.grid.resolution, end_angle=body_end)),
-            (self._unknown, _kernel(self._body, start, self.grid.resolution, end_angle=body_end)),
+            _kernel(self.turn_hold[1 if direction > 0 else -1], start, self.grid.resolution, end_angle=end),
+            _kernel(self._body, start, self.grid.resolution, end_angle=body_end),
         )
 
     def _turn_clear(self, x, y, start, end):
@@ -204,7 +246,9 @@ class DirectionalPlanner:
         for i in range(steps):
             a = start + delta * i / steps
             b = start + delta * (i + 1) / steps
-            if not all(self._clear_at(x, y, source, offsets) for source, offsets in self._turn_kernels(a, b)):
+            monitor, stopping = self._turn_kernels(a, b)
+            if (not self._clear_at(x, y, self._occupied, monitor, outside_blocks=False)
+                    or not self._clear_at(x, y, self._stopping_occupied, stopping, outside_blocks=True)):
                 return False
         return True
 
@@ -215,14 +259,13 @@ class DirectionalPlanner:
         delta = heading_delta(yaw, end)
         count = math.ceil((length + abs(delta) * self.forward_hold.clearance_radius) / (resolution / 2))
         pad = resolution / math.sqrt(2) + resolution / 4
-        stopping_rows = [occupied | unknown for occupied, unknown in zip(self._occupied, self._unknown)]
 
         def clear(rectangle, cx, cy, angle, unknown_blocks):
             radius = rectangle.clearance_radius + pad
             xmin, ymin = self.grid.cell(cx - radius, cy - radius)
             xmax, ymax = self.grid.cell(cx + radius, cy + radius)
             c, s = math.cos(angle), math.sin(angle)
-            rows = stopping_rows if unknown_blocks else self._occupied
+            rows = self._stopping_occupied if unknown_blocks else self._occupied
             for j in range(ymin, ymax + 1):
                 for i in range(xmin, xmax + 1):
                     inside = 0 <= i < self.grid.width and 0 <= j < self.grid.height
@@ -269,7 +312,7 @@ class DirectionalPlanner:
         key = h, direction
         if key not in self._rotations:
             end = HEADINGS[(h + direction) % len(HEADINGS)][0]
-            self._rotations[key] = self._mask(self._turn_kernels(HEADINGS[h][0], end))
+            self._rotations[key] = self._mask(*self._turn_kernels(HEADINGS[h][0], end))
         return self._rotations[key]
 
     def _spin_body_known(self, start):
@@ -283,12 +326,16 @@ class DirectionalPlanner:
                 if math.hypot(px - x, py - y) > radius:
                     continue
                 if (not (0 <= i < self.grid.width and 0 <= j < self.grid.height)
-                        or (self._occupied[j] | self._unknown[j]) & (1 << i)):
+                        or self._stopping_occupied[j] & (1 << i)):
                     return False
         return True
 
     def plan(self, start, goal, *, tolerance=0.08, blocked_departures=(),
-             verified_spin=False, frontier_viewpoint=False):
+             verified_spin=False, frontier_viewpoint=False, deadline=None):
+        local_deadline = time.monotonic() + self.budget_s
+        deadline = local_deadline if deadline is None else min(local_deadline, deadline)
+        if time.monotonic() >= deadline:
+            return [], "search_deadline"
         start = tuple(start)
         sx, sy = self.grid.cell(*start[:2])
         gx, gy = self.grid.cell(*goal[:2])
@@ -297,10 +344,10 @@ class DirectionalPlanner:
 
         if not inside(sx, sy) or not inside(gx, gy):
             return [], "outside_costmap"
-        deadline = time.monotonic() + self.budget_s
         queue, cost, parent, approaches = [], {}, {}, {}
         final = None
         fallback = None
+        exact_preference_left = EXACT_PREFERENCE_EXPANSIONS
         goal_yaw = goal[2]
 
         def estimate(x, y):
@@ -311,12 +358,14 @@ class DirectionalPlanner:
         departure_goal_distance = math.dist(start[:2], goal[:2])
         bins = sorted(range(len(HEADINGS)), key=lambda h: abs(heading_delta(start[2], HEADINGS[h][0])))
         for h in bins if live_spin else bins[:2]:
+            if time.monotonic() >= deadline:
+                return [], "search_deadline"
             angle = HEADINGS[h][0]
             # Small alignment errors can be corrected during translation.
             # Check the forward envelope throughout the blend, including the
             # controller's minimum lookahead length.
             delta = abs(heading_delta(start[2], angle))
-            aligned = delta < 0.10 and self._rolling_alignment_clear(start, angle)
+            aligned = not live_spin and delta < 0.10 and self._rolling_alignment_clear(start, angle)
             if live_spin or aligned or self._turn_clear(sx, sy, start[2], angle):
                 key = sx, sy, h
                 initial = abs(heading_delta(start[2], angle)) * 0.20
@@ -329,24 +378,30 @@ class DirectionalPlanner:
                 cost[key] = length
                 approaches[key] = [_arc_pose(start, turn, length, i / 6) for i in range(1, 6)]
                 heapq.heappush(queue, (length + 1.25 * estimate(*key[:2]), length, key))
+        if time.monotonic() >= deadline:
+            return [], "search_deadline"
         while queue and time.monotonic() < deadline:
             _, g, key = heapq.heappop(queue)
             if g != cost[key]:
                 continue
             x, y, h = key
             angle, dx, dy = HEADINGS[h]
-            if estimate(x, y) == 0 and (
+            px, py = self.grid.point(x, y)
+            distance = math.hypot(px - goal[0], py - goal[1])
+            if distance <= tolerance and (
                     abs(heading_delta(angle, goal[2])) < 0.10 or self._turn_clear(x, y, angle, goal[2])):
                 final = key
                 break
-            px, py = self.grid.point(x, y)
+            if fallback is not None:
+                if exact_preference_left == 0:
+                    break
+                exact_preference_left -= 1
             # Frontier validation may choose a nearby known-free viewing
             # pose facing the same unexplored area. Normal BT replans keep
             # their original target after the explorer adopts that pose.
-            distance = math.hypot(px - goal[0], py - goal[1])
-            viewing_error = abs(heading_delta(angle, goal[2]))
             if (frontier_viewpoint and fallback is None and distance <= 0.26
-                    and departure_goal_distance - distance >= 0.15 and viewing_error <= 0.65 and key in parent):
+                    and departure_goal_distance - distance >= 0.15
+                    and abs(heading_delta(angle, goal[2])) <= 0.65 and key in parent):
                 fallback = key
             edges = []
             reused_departure = any(

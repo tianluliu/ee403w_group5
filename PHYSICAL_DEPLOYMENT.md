@@ -1207,3 +1207,88 @@ The additional startup pass condition is a successful
 and confirmed STOP/DISARM. The existing recording was enough to
 diagnose this failure. A powered run is the deployment acceptance
 check.
+
+## Directional planner performance after directional-02
+
+The Pi 4 at 1.2 GHz completed two of six requests against the recorded
+startup grid under the 0.9 s production deadline. Both failures in the
+old 2 s geometry test exhausted the time budget. The 15 s test-only
+budget let the same search prove that an exact route was infeasible.
+
+Profiling on one ARM VM core attributed 0.518 of 0.726 seconds of the
+instrumented cold request to sampling collision kernels. Rebuilding
+collision masks took 0.163 of 0.194 seconds in the warm profile.
+The optimized planner intersects each sampled padded rectangle with
+grid rows and reuses the resulting spans. A bounded mask cache keys on
+the exact relevant occupied and unknown rows, grid width, edge policy,
+and swept spans. Changed occupancy uses a fresh mask. Cellwise reference
+tests compare the optimized spans and masks with the original geometry
+and edge rules.
+
+The planner checks exact endpoints first and gives them at most 96 more
+expansions once it has a certified frontier viewpoint. With no valid
+viewpoint, search still reports deadline exhaustion or conclusive
+infeasibility as appropriate. The existing 80 ms input window now
+covers queued costmap and scan TF samples while keeping the established
+freshness checks. The 0.9 s budget covers input waiting and search in
+the existing planner worker. Geometry kernels are built on demand.
+
+On the single-core ARM VM the cold instrumented request fell from
+0.726 s to 0.123 s. Kernel time fell from 0.518 s to 0.095 s, and
+mask time from 0.176 s to 0.025 s. Each benchmark group below
+completed 30 of 30 requests inside the 0.9 s deadline.
+
+| Cache state | Goal 1 p50 / p95 / max | Goal 2 p50 / p95 / max |
+|---|---|---|
+| Cold | 56.40 / 57.65 / 99.07 ms | 55.71 / 63.58 / 64.88 ms |
+| Geometry warm, masks rebuilt | 21.79 / 22.63 / 22.64 ms | 21.75 / 22.79 / 23.52 ms |
+| Warm | 0.98 / 1.01 / 1.01 ms | 0.95 / 0.97 / 1.05 ms |
+
+With a 35% CPU quota, all recorded groups still met the production
+deadline. Cold p95 varied with scheduler conditions and exceeded 300 ms
+in some quota runs. The actual Pi benchmark remains the performance
+check against the 300 ms target.
+
+The optimized startup replay reached its first frontier after 1.11 m,
+confirmed STOP/DISARM, and measured 52 ms p95 across 62 planner
+requests. The recorded and mirrored corners completed after one
+0.15 m retreat each. The doorway and corridor reached their targets,
+the furnished room reached COMPLETE with 97.54% independently measured
+free-area coverage, and the trapped scene returned 714 without moving.
+These runs ended stationary with zero simulated body contacts.
+The Mac and Jazzy unit suites passed 509 tests each, with 18 Jazzy
+integration tests and a passing installed-profile retest.
+
+### Benchmark the Pi before powering motion
+
+Use the installed V5 profile. Each cold request resets both caches.
+Geometry-warm requests keep sampled kernels and rebuild occupancy
+masks, as when map content changes. Warm requests reuse both. The
+benchmark prints p50, p95, maximum latency, and success rate for each
+goal and cache mode. It exits nonzero if any request fails or exceeds
+the production deadline, or if a group exceeds the optional p95 target.
+The profile option records a separate cold cProfile sample.
+
+```bash
+cd ~/ee403w_hardware_feedback
+./scripts/benchmark_directional_planner.py \
+  --profile "$HOME/.config/ee403w/validated-geometry-v5.json" \
+  --trials 20 --max-p95-ms 300
+```
+
+This command runs on the recorded grid without starting ROS or motor
+hardware. It uses the same PyYAML dependency as physical bringup.
+Use the Pi's actual results to qualify the 300 ms target. CPU
+affinity and quota measurements on the ARM VM exercise timing headroom
+but cannot certify the Pi's performance.
+
+### Incremental update
+
+Push the physical branch from the Mac as above and fast-forward the
+Pi checkout with the rover stopped. Source Jazzy, rebuild only
+`robot_base_bridge`, and source the overlay. Run `./scripts/test.sh all`,
+the installed-profile retest, and the Pi benchmark above before
+launching the existing supervised startup procedure. Keep
+`decision_period_s:=3.0`, the local 180° LiDAR setting, and the
+installed V5 profile. Reuse the ten calibration receipts and the
+existing Uno firmware.
