@@ -25,6 +25,7 @@ try:
     from rclpy.duration import Duration
     from rclpy.executors import SingleThreadedExecutor
     from robot_base_bridge.physical_backup_node import PhysicalBackup
+    from robot_base_bridge.physical_twist_governor import PhysicalCurvatureGovernor
     from robot_bringup.physical import rewrite_backup_tree
     from std_msgs.msg import String
     from nav2_msgs.msg import CollisionMonitorState
@@ -195,7 +196,7 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
             return scan.header, axle.header.stamp
 
         def check_obstacle(ranges, angle, drive, turn, expected, zone=None, *,
-                           publish_scan=True, frame="base_link"):
+                           publish_scan=True, frame="base_link", fixture_executor=None):
             stop_polygons.clear()
             commands.clear()
             states.clear()
@@ -209,7 +210,8 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
                 cmd_pub.publish(cmd)
                 until = time.monotonic() + 0.05
                 while time.monotonic() < until:
-                    rclpy.spin_once(node, timeout_sec=max(0.0, until - time.monotonic()))
+                    rclpy.spin_once(node, executor=fixture_executor,
+                                    timeout_sec=max(0.0, until - time.monotonic()))
                 if len(commands) >= 2 and all(
                     math.isclose(msg.twist.linear.x, expected[0], abs_tol=1e-6)
                     and math.isclose(msg.twist.angular.z, expected[1], abs_tol=1e-6)
@@ -256,6 +258,48 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         check_obstacle([0.55], math.pi, 0.05, 0.0, (0.05, 0.0))
 
         check_obstacle([0.39], 0.0, 0.05, 0.0, (0.0, 0.0), stop)
+
+        # Drive a recorded high-curvature request through the actual
+        # governor and Collision Monitor before returning to the recovery graph.
+        node.destroy_publisher(cmd_pub)
+        track = tomllib.loads((root / "config/robot.toml").read_text())["drivetrain"]["track_width_m"]
+        governor = PhysicalCurvatureGovernor(parameter_overrides=[Parameter("track_width_m", value=track)])
+        self.addCleanup(governor.destroy_node)
+        governor_executor = SingleThreadedExecutor()
+        self.addCleanup(governor_executor.shutdown)
+        governor_executor.add_node(governor)
+        cmd_pub = node.create_publisher(TwistStamped, "cmd_vel_smoothed_raw", 1)
+        governed_samples = []
+        governed_sub = node.create_subscription(TwistStamped, "cmd_vel_smoothed", governed_samples.append, 10)
+        yaw = (0.035 - 0.020) * 2 / track
+        for sign in (-1, 1):
+            check_obstacle([1.0], 0.0, 0.035, sign * 0.164,
+                           (0.035, sign * yaw), fixture_executor=governor_executor)
+            check_obstacle([0.55], 0.0, 0.035, sign * 0.164,
+                           (0.007, sign * yaw * 0.20), slow, fixture_executor=governor_executor)
+            check_obstacle([0.39], 0.0, 0.035, sign * 0.164,
+                           (0.0, 0.0), stop, fixture_executor=governor_executor)
+            check_obstacle([1.0], 0.0, 0.035, sign * 0.164,
+                           (0.035, sign * yaw), zone="", fixture_executor=governor_executor)
+        stamps = [(m.header.stamp.sec, m.header.stamp.nanosec) for m in governed_samples]
+        self.assertEqual(len(stamps), len(set(stamps)))
+        self.assertIn((commands[-1].header.stamp.sec, commands[-1].header.stamp.nanosec), stamps)
+        # Two different smoother updates may carry one source stamp.
+        origin = node.get_clock().now()
+        tagged = []
+        for angular in (-0.08, -0.4):
+            msg = TwistStamped()
+            msg.header.stamp = origin.to_msg()
+            msg.twist.angular.z = angular
+            governor._govern(msg)
+            tagged.append(msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec)
+        self.assertLessEqual(origin.nanoseconds - 256, tagged[0])
+        self.assertLess(tagged[0], tagged[1])
+        self.assertLessEqual(tagged[1], origin.nanoseconds)
+        # Keep the governor out of the unchanged lifecycle/recovery cases.
+        node.destroy_subscription(governed_sub)
+        governor_executor.remove_node(governor)
+        governor.destroy_publisher(governor.output)
 
         # Exercise the actual recovery endpoint through the actual smoother.
         # The fixture models the controller's stopped forward command above,

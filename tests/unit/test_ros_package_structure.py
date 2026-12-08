@@ -182,6 +182,7 @@ class PackageMetadataTests(unittest.TestCase):
             "robot_base_bridge": {
                 "physical_backup_node": ("robot_base_bridge.physical_backup_node", "main"),
                 "physical_base_node": ("robot_base_bridge.physical_base_node", "main"),
+                "physical_twist_governor": ("robot_base_bridge.physical_twist_governor", "main"),
                 "heartbeat_node": (
                     "robot_base_bridge.heartbeat_node",
                     "main",
@@ -442,6 +443,18 @@ class SafetyBoundaryTests(unittest.TestCase):
                         "Physical BackUp started through cmd_vel_nav",
                     }]
 
+                if relative == "robot_base_bridge/robot_base_bridge/physical_twist_governor.py":
+                    publishers = [
+                        ast.unparse(call) for call in ast.walk(ast.parse(path.read_text()))
+                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and call.func.attr == "create_publisher"
+                    ]
+                    self.assertEqual(publishers, ["self.create_publisher(TwistStamped, 'cmd_vel_smoothed', 1)"])
+                    tokens = [token for token in tokens if token not in {
+                        "cmd_vel_smoothed", "cmd_vel_smoothed_raw", "Twist", "TwistStamped",
+                        "geometry_msgs.msg.TwistStamped", "lidar_robot.wheel_feedback.Twist",
+                    }]
+
                 if path.read_text().strip():
                     self.assertTrue(
                         tokens,
@@ -643,7 +656,7 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         namespace = {
             "json": json, "astuple": astuple, "AxleEnvelope": AxleEnvelope,
             "ValidatedGeometry": Mock(),
-            "FEEDBACK_PROFILE": "wheel-feedback-v4",
+            "FEEDBACK_PROFILE": "wheel-feedback-v5",
             "os": SimpleNamespace(environ={}),
             "LaunchConfiguration": lambda name: SimpleNamespace(perform=lambda _: args[name]),
             "physical_config": Mock(side_effect=lambda _, motion: (
@@ -684,6 +697,10 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         self.assertEqual(actions[2]["remappings"], [])
         self.assertEqual(actions[-1]["parameters"][0]["node_names"],
                          ["controller_server", "velocity_smoother", "collision_monitor"])
+        governed = env["nav2_actions"]("physical.yaml", calibration=True, govern_curvature=True)
+        self.assertEqual(governed[1]["remappings"], [("cmd_vel", "cmd_vel_nav"),
+                                                   ("cmd_vel_smoothed", "cmd_vel_smoothed_raw")])
+        self.assertEqual(governed[2]["remappings"], [])
 
     def test_preview_keeps_motors_off_and_omits_physical_services(self):
         from lidar_robot.config import load_config
@@ -749,7 +766,7 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         self.assertEqual(env["OnProcessExit"].call_count, 2)
 
         env["os"].environ["EE403W_WHEEL_FEEDBACK"] = "1"
-        with self.assertRaisesRegex(ValueError, "stopping bounds for wheel-feedback-v4"):
+        with self.assertRaisesRegex(ValueError, "stopping bounds for wheel-feedback-v5"):
             env["_exploration_actions"](None)
         env["ValidatedGeometry"].load.return_value.drive_control = env["FEEDBACK_PROFILE"]
         env["_exploration_actions"](None)

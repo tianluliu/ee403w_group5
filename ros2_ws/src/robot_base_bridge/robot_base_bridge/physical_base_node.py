@@ -3,6 +3,7 @@
 import json
 import math
 import os
+from collections import deque
 from dataclasses import asdict
 
 import rclpy
@@ -100,6 +101,9 @@ class PhysicalBase(Node):
         self._bridge = MotorBridge(transport, cfg, self._bridge_clock, poll_ms=2)
         self._wheel_feedback = (WheelFeedback(cfg) if self._motion
                                 and os.environ.get("EE403W_WHEEL_FEEDBACK") == "1" else None)
+        self._governed_turns = deque(maxlen=8)
+        if self._wheel_feedback is not None:
+            self.create_subscription(TwistStamped, "/cmd_vel_smoothed", self._on_governed_command, 8)
         self._session = MotionSession(
             self._bridge, drive=self._send_feedback_drive if self._wheel_feedback else None)
         try:
@@ -114,6 +118,13 @@ class PhysicalBase(Node):
             raise
         self._poll_timer = self.create_timer(0.033, self._poll, clock=self._steady)
         self._diagnostic_timer = self.create_timer(1.0, self._publish_diagnostics, clock=self._steady)
+
+    def _on_governed_command(self, msg):
+        # This upstream sample can only permit the existing turn assist.
+        # Final velocity and arming still come through Collision Monitor.
+        stamp = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+        if msg.twist.linear.x == 0.0 and stamp > self._fresh_after_ns:
+            self._governed_turns.append((stamp, msg.twist.angular.z))
 
     def _on_command(self, msg):
         stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
@@ -151,7 +162,10 @@ class PhysicalBase(Node):
                                    now - self._last_odom_ms >= self.ENCODER_RECOVERY_MS):
             raise BridgeError("wheel feedback encoder sample is stale")
         pose = self._odometry.pose
-        drive = self._wheel_feedback.compute(command, WheelSpeeds(pose.left_mps, pose.right_mps), now)
+        unchanged_turn = (command.linear == 0.0 and self._last_command is not None
+                          and (self._last_command[1], command.angular) in self._governed_turns)
+        drive = self._wheel_feedback.compute(
+            command, WheelSpeeds(pose.left_mps, pose.right_mps), now, allow_startup_assist=unchanged_turn)
         return self._bridge.send_drive(drive)
 
     def _clear_commands(self):

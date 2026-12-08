@@ -24,15 +24,19 @@ LOW_SPEED_TRIALS = (("ccw-low", "left", 0.08), ("cw-low", "right", 0.08),
 REQUIRED_TOPICS = {"/cmd_vel_nav", "/cmd_vel_smoothed", "/cmd_vel", "/physical/motion_trace",
                    "/physical/encoders", "/odom", "/scan"}
 BAG_TOPICS = REQUIRED_TOPICS | {"/tf", "/tf_static", "/collision_monitor_state", "/physical/base_fault"}
+RAW_SMOOTHER = "/cmd_vel_smoothed_raw"
+CURVE_SPEED = 0.035
+CURVE_YAW = 0.164
 UPSTREAM_GAP_NS = 150_000_000  # The deployed physical velocity smoother timeout.
 POST_ASSIST_SETTLE_NS = 150_000_000
 MAX_UNPAIRED_NS = 150_000_000
 
 
 
-def command_pulse(direction, speed, seconds, recorder=None, *, expected_control=None):
+def command_pulse(direction, speed, seconds, recorder=None, *, expected_control=None, yaw=0.0):
     """Send one supervised pulse upstream of the live safety chain."""
     import rclpy
+    from lidar_robot.wheel_feedback import FEEDBACK_PROFILE
     from geometry_msgs.msg import TwistStamped
     from lifecycle_msgs.msg import State
     from lifecycle_msgs.srv import GetState
@@ -43,7 +47,11 @@ def command_pulse(direction, speed, seconds, recorder=None, *, expected_control=
 
     if not 0 < speed <= TOP_SPEED[direction] or not 0.2 <= seconds <= 2.0:
         raise ValueError("Use a positive speed within the physical cap and a 0.2–2.0 s pulse")
-    if input(f"Clear lane and disconnect operator ready for {direction} at {speed:g} "
+    if yaw and (direction not in ("forward", "reverse") or not abs(yaw) <= TOP_SPEED["left"]
+                or expected_control != FEEDBACK_PROFILE):
+        raise ValueError("A combined pulse requires translating feedback and yaw within the angular cap")
+    arc = f" with yaw {yaw:+g} rad/s" if yaw else ""
+    if input(f"Clear lane and disconnect operator ready for {direction} at {speed:g}{arc} "
              f"for {seconds:g} s? Type AUTHORIZE: ").strip() != "AUTHORIZE":
         raise ValueError("Pulse canceled")
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
@@ -74,12 +82,20 @@ def command_pulse(direction, speed, seconds, recorder=None, *, expected_control=
         owners = node.get_publishers_info_by_topic
         subscribers = node.get_subscriptions_info_by_topic
         # Check endpoint counts as well as names to catch duplicate processes.
+        governed = endpoints(owners, "/cmd_vel_smoothed") == {("/", "physical_twist_governor")}
+        if governed:
+            if (len(owners(RAW_SMOOTHER)) != 1
+                    or endpoints(owners, RAW_SMOOTHER) != {("/", "velocity_smoother")}
+                    or ("/", "physical_twist_governor") not in endpoints(subscribers, RAW_SMOOTHER)):
+                return False
+        elif expected_control == FEEDBACK_PROFILE:
+            return False
         return (len(owners("/cmd_vel")) == 1
                 and endpoints(owners, "/cmd_vel") == {("/", "collision_monitor")}
                 and len(owners("/cmd_vel_nav")) == 1
                 and endpoints(owners, "/cmd_vel_nav") == {("/", node.get_name())}
                 and len(owners("/cmd_vel_smoothed")) == 1
-                and endpoints(owners, "/cmd_vel_smoothed") == {("/", "velocity_smoother")}
+                and (governed or endpoints(owners, "/cmd_vel_smoothed") == {("/", "velocity_smoother")})
                 and ("/", "velocity_smoother") in endpoints(subscribers, "/cmd_vel_nav")
                 and ("/", "collision_monitor") in endpoints(subscribers, "/cmd_vel_smoothed")
                 and ("/", "physical_base") in endpoints(subscribers, "/cmd_vel"))
@@ -91,6 +107,7 @@ def command_pulse(direction, speed, seconds, recorder=None, *, expected_control=
         axis, sign = AXES[direction]
         if axis == "linear_mps":
             msg.twist.linear.x = sign * magnitude
+            msg.twist.angular.z = yaw if magnitude else 0.0
         else:
             msg.twist.angular.z = sign * magnitude
         publisher.publish(msg)
@@ -116,7 +133,7 @@ def command_pulse(direction, speed, seconds, recorder=None, *, expected_control=
                     or observed["last_odom_age_ms"] >= 150):
                 raise RuntimeError("Unexpected controller, base fault, or active session; pulse refused")
         if recorder is not None:
-            recorder.start(node)
+            recorder.start(node, with_raw_smoother=expected_control == FEEDBACK_PROFILE)
         if not route_ready():
             raise RuntimeError("Velocity route changed before prepare")
         prepare_attempted = True
@@ -181,13 +198,16 @@ def stamp_ns(stamp):
     return stamp.sec * 10**9 + stamp.nanosec
 
 
-def pulse(bag, direction, *, speed=None, seconds=None):
+def pulse(bag, direction, *, speed=None, seconds=None, yaw=0.0):
     from lidar_robot.odometry import signed_delta
 
     key, sign = AXES[direction]
     trace = []
     velocity_topics = {"/cmd_vel": [], "/cmd_vel_nav": [], "/cmd_vel_smoothed": []}
     topics = REQUIRED_TOPICS if speed is not None else {"/cmd_vel", "/physical/motion_trace"}
+    if yaw:
+        velocity_topics[RAW_SMOOTHER] = []
+        topics = topics | {RAW_SMOOTHER}
     seen = set()
     for topic, message, recorded in records(bag, topics):
         seen.add(topic)
@@ -201,7 +221,7 @@ def pulse(bag, direction, *, speed=None, seconds=None):
     if topics - seen:
         raise ValueError(f"Missing samples for {sorted(topics - seen)}")
     if speed is not None:
-        verify_upstream_pulse(velocity_topics["/cmd_vel_nav"], direction, speed, seconds)
+        verify_upstream_pulse(velocity_topics["/cmd_vel_nav"], direction, speed, seconds, yaw=yaw)
     final = velocity_topics["/cmd_vel"]
     trace.sort(key=lambda row: row["encoder_stamp_ns"])
     threshold = 0.002 if key == "linear_mps" else 0.02
@@ -242,6 +262,14 @@ def pulse(bag, direction, *, speed=None, seconds=None):
         if not settled:
             raise ValueError("Final velocity never reached the requested calibration speed")
         plateau_end = settled[-1]
+    routed_yaw = None
+    if yaw:
+        routed_yaw = verify_curve(velocity_topics, sign * speed, yaw)
+        late_curve = [row for row in pulse_rows if plateau_end - 200_000_000 <= row["encoder_stamp_ns"] <= plateau_end]
+        if len(late_curve) < 3 or not all(map(paired_motion, late_curve[-3:])):
+            raise ValueError("Both wheels must still roll at the end of the governed curve")
+        if statistics.median(row["odometry"]["angular_rps"] for row in late_curve) * yaw <= 0:
+            raise ValueError("The measured curve did not turn in the requested direction")
     post_assist = verify_post_assist(drive, pulse_rows, plateau_end, paired_motion)
     after = [r for r in trace if r["encoder_stamp_ns"] >= zero]
     stopped = next((i for i in range(1, len(after) - 2)
@@ -281,6 +309,7 @@ def pulse(bag, direction, *, speed=None, seconds=None):
         "direction": direction,
         "drive_control": controls.pop(),
         "post_assist": post_assist,
+        "routed_yaw_rad_s": routed_yaw,
         "breakaway_wire_permille": duties[-1]["acknowledged_wire_duty"],
         "median_linear_mps": statistics.median(r["odometry"]["linear_mps"] for r in pulse_rows),
         "median_angular_rad_s": statistics.median(r["odometry"]["angular_rps"] for r in pulse_rows),
@@ -347,7 +376,22 @@ def verify_post_assist(drive, pulse_rows, plateau_end, paired_motion):
     }
 
 
-def verify_upstream_pulse(rows, direction, speed, seconds):
+def verify_curve(velocity_topics, linear, yaw):
+    def plateau(topic):
+        return [w for _, _, v, w in velocity_topics[topic] if math.isclose(v, linear, abs_tol=1e-6)]
+
+    raw = plateau(RAW_SMOOTHER)
+    governed = plateau("/cmd_vel_smoothed")
+    final = plateau("/cmd_vel")
+    if not any(math.isclose(w, yaw, abs_tol=1e-6) for w in raw):
+        raise ValueError("Raw smoother never reached the requested curve")
+    if (len(governed) < 3 or len(final) < 3 or not 0.0 < governed[-3] / yaw < 1.0
+            or not all(math.isclose(w, governed[-3], abs_tol=1e-6) for w in governed[-3:] + final[-3:])):
+        raise ValueError("The governed curve did not reach Collision Monitor and the final command unchanged")
+    return final[-1]
+
+
+def verify_upstream_pulse(rows, direction, speed, seconds, *, yaw=0.0):
     key, sign = AXES[direction]
     active = []
     stopped = False
@@ -355,7 +399,7 @@ def verify_upstream_pulse(rows, direction, speed, seconds):
         if linear == 0 and angular == 0:
             stopped |= bool(active)
             continue
-        expected = (sign * speed, 0) if key == "linear_mps" else (0, sign * speed)
+        expected = (sign * speed, yaw) if key == "linear_mps" else (0, sign * speed)
         if stopped or (linear, angular) != expected:
             raise ValueError("Upstream recording contains an interrupted or unexpected pulse")
         active.append(stamp)
@@ -372,18 +416,19 @@ class Recorder:
         self.name = f"calibration_recorder_{uuid4().hex}"
         self.process = None
 
-    def start(self, node):
+    def start(self, node, *, with_raw_smoother=False):
+        required = REQUIRED_TOPICS | ({RAW_SMOOTHER} if with_raw_smoother else set())
         with (self.run / "recorder.log").open("w") as log:
             self.process = subprocess.Popen(
                 ["ros2", "bag", "record", "--node-name", self.name, "-o", str(self.bag),
-                 "--topics", *sorted(BAG_TOPICS)],
+                 "--topics", *sorted(BAG_TOPICS | required)],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             self.ensure_running()
             if all(any(endpoint.node_name == self.name and endpoint.node_namespace == "/"
                        for endpoint in node.get_subscriptions_info_by_topic(topic))
-                   for topic in REQUIRED_TOPICS):
+                   for topic in required):
                 return
             time.sleep(0.1)
         raise RuntimeError("Bag recorder failed to subscribe to every required topic")
@@ -416,17 +461,22 @@ def write_receipt(path, row):
 def batch(directory, trials, seconds, drive_control, retest):
     directory.mkdir(parents=True, exist_ok=True)
     for item in trials:
-        label, direction, magnitude = item.split(":")
+        label, direction, magnitude, *angular = item.split(":")
+        if len(angular) > 1:
+            raise ValueError(f"Expected LABEL:DIRECTION:SPEED[:YAW], got {item}")
         speed = float(magnitude)
+        yaw = float(angular[0]) if angular else 0.0
         if not label.isascii() or not label.replace("-", "").isalnum() or direction not in AXES:
-            raise ValueError(f"Expected LABEL:DIRECTION:SPEED, got {item}")
+            raise ValueError(f"Expected LABEL:DIRECTION:SPEED[:YAW], got {item}")
         settings = {"label": label, "direction": direction, "requested_speed": speed,
                     "requested_seconds": seconds, "drive_control": drive_control}
+        if yaw:
+            settings["requested_yaw_rad_s"] = yaw
         if not retest:
             for result_path in directory.glob(f"{label}-*/result.json"):
                 data = json.loads(result_path.read_text())
                 if (data.get("stop_confirmed") is True and all(data.get(k) == v for k, v in settings.items())
-                        and (result_path.parent / "bag/metadata.yaml").is_file()):
+                        and data.get("requested_yaw_rad_s", 0.0) == yaw and (result_path.parent / "bag/metadata.yaml").is_file()):
                     print(f"{label}: already passed in {result_path.parent.name}", flush=True)
                     break
             else:
@@ -441,12 +491,12 @@ def batch(directory, trials, seconds, drive_control, retest):
         stop_confirmed = False
         try:
             try:
-                command_pulse(direction, speed, seconds, recorder, expected_control=drive_control)
+                command_pulse(direction, speed, seconds, recorder, expected_control=drive_control, yaw=yaw)
                 stop_confirmed = True
                 time.sleep(0.4)  # Keep fresh telemetry after DISARM in the recording.
             finally:
                 recorder.finish()
-            result = pulse(recorder.bag, direction, speed=speed, seconds=seconds)
+            result = pulse(recorder.bag, direction, speed=speed, seconds=seconds, yaw=yaw)
             if result["drive_control"] != drive_control:
                 raise ValueError(f"Expected {drive_control}, recorded {result['drive_control']}")
             write_receipt(run / "result.json", {**result, **settings, "stop_confirmed": True})
@@ -485,21 +535,28 @@ def draft_profile(output, results):
     if controls != {"open-loop"}:
         control = FEEDBACK_PROFILE
         for row in rows:
-            current = row.get("drive_control") == control
-            # The translation stop does not affect a pure in-place turn.
-            retained_turn = (row.get("drive_control") == "wheel-feedback-v3"
-                             and row.get("direction") in ("left", "right")
-                             and row.get("requested_speed") == 0.08)
-            if not (current or retained_turn):
-                raise ValueError(f"Use {control} receipts or retained v3 low-speed in-place turns")
+            profile = row.get("drive_control")
+            pure = not row.get("requested_yaw_rad_s") and not row.get("routed_yaw_rad_s")
+            retained = pure and (profile == "wheel-feedback-v4" or (
+                profile == "wheel-feedback-v3" and row.get("direction") in ("left", "right")
+                and row.get("requested_speed") == 0.08
+            ))
+            if profile != control and not retained:
+                raise ValueError(f"Use {control} receipts or retained v4 pure axes and v3 low-speed turns")
             if row.get("stop_confirmed") is not True or "failure" in row:
                 raise ValueError("Feedback draft requires passing batch receipts with confirmed STOP")
-        if any(not any(row["direction"] == axis and row.get("requested_speed") == cap for row in rows)
+        pure_rows = [row for row in rows if not row.get("requested_yaw_rad_s")]
+        if any(not any(row["direction"] == axis and row.get("requested_speed") == cap for row in pure_rows)
                for axis, cap in TOP_SPEED.items()):
             raise ValueError("Feedback draft needs passing loaded pulses at all four speed caps")
-        if any(not any(row["direction"] == axis and row.get("requested_speed") == speed for row in rows)
+        if any(not any(row["direction"] == axis and row.get("requested_speed") == speed for row in pure_rows)
                for _, axis, speed in LOW_SPEED_TRIALS):
             raise ValueError("Feedback draft needs passing low-speed pulses in all four directions")
+        if any(not any(row["drive_control"] == control and row["direction"] == "forward"
+                       and row.get("requested_speed") == CURVE_SPEED
+                       and row.get("requested_yaw_rad_s") == yaw and 0 < (row.get("routed_yaw_rad_s") or 0) / yaw < 1
+                       for row in rows) for yaw in (-CURVE_YAW, CURVE_YAW)):
+            raise ValueError("Feedback draft needs the two governed forward-curve receipts")
     if not set(AXES) <= directions:
         raise ValueError("Provide successful loaded pulse JSON for forward, reverse, left and right")
 
@@ -517,7 +574,11 @@ def draft_profile(output, results):
     for direction in AXES:
         unit = "m" if direction in ("forward", "reverse") else "rad"
         field = "stopping_distance_m" if unit == "m" else "stopping_yaw_rad"
-        observed = max(row[field] for row in rows if row["direction"] == direction)
+        applicable = [row for row in rows if row["direction"] == direction]
+        if unit == "rad":
+            sign = AXES[direction][1]
+            applicable += [row for row in rows if (row.get("requested_yaw_rad_s") or 0) * sign > 0]
+        observed = max(row[field] for row in applicable)
         bound = float(input(f"{direction} adopted stopping bound in {unit} "
                             f"(observed maximum {observed:.4f}, include uncertainty): "))
         if not math.isfinite(bound) or bound <= observed:
@@ -544,7 +605,7 @@ def main():
     command.add_argument("--seconds", type=float, default=1.0)
     series = sub.add_parser("batch", help="record and validate an authorized pulse series")
     series.add_argument("directory", type=Path)
-    series.add_argument("--trial", action="append", metavar="LABEL:DIRECTION:SPEED")
+    series.add_argument("--trial", action="append", metavar="LABEL:DIRECTION:SPEED[:YAW]")
     series.add_argument("--seconds", type=float, default=1.0)
     series.add_argument("--drive-control", help="expected controller, defaults to the current feedback profile")
     series.add_argument("--retest", action="store_true")

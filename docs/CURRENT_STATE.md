@@ -32,6 +32,12 @@ after the handoff. v4 holds zero below provisional operating points
 of 0.025 m/s forward and 0.020 m/s reverse. The two low-turn receipts
 still apply. The new translation points and speed-cap stops remain
 to be checked under load.
+The v4 autonomous run reached its first frontier in 27.4 s and
+confirmed STOP/DISARM. On the next goal, the inside wheel stalled in a
+forward curve despite healthy serial and lease telemetry. The v5
+candidate limits translation curvature before Collision Monitor and
+holds zero when a safety-reduced command is no longer feasible.
+The two mirrored loaded curves and the v5 profile review remain open.
 See [PHYSICAL_DEPLOYMENT.md](../PHYSICAL_DEPLOYMENT.md).
 
 ## Executive summary

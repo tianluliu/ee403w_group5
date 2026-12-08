@@ -4,6 +4,192 @@ Keep motor power disconnected through transfer, build, tests, and preview.
 The checked-in TOML disables motors. The existing Uno firmware can stay
 flashed if it reports `uno-1.1`, capability `03`.
 
+## v5 curved-navigation candidate
+
+The v4 diagnostic run reached the first frontier and revoked motion
+with confirmed STOP/DISARM. At the second frontier it spun clockwise,
+briefly slowed from −0.35 to −0.07 rad/s in the forward/turn SlowZone,
+then commanded zero before entering the curve. The first translating
+frame requested +0.035 m/s and −0.20 rad/s. The right wheel target
+was about +0.00012 m/s and received zero duty. During the following
+near-650 ms the right target was +0.00644 to +0.01285 m/s, with
++21 to +41 permille and essentially no measured motion. The left
+wheel was moving at roughly 0.07 m/s. The 650 ms stall guard inhibited
+the base with the lease still live and the serial path healthy.
+The invalid-source report followed the fault by about 275 ms.
+
+Earlier translating drive frames in the bag included 21 sampled wheels
+with targets in the 0.020–0.025 m/s bin, all already rolling at the
+encoder threshold. Together with the earlier straight operating points
+this supports using 0.020 m/s as a provisional minimum translating
+wheel target. It does not establish the minimum sustainable speed
+under every caster direction, surface or load, or reliable breakaway
+at exactly 0.020 m/s during a curve.
+
+The feedback launch inserts a curvature governor between Nav2's
+velocity smoother and Collision Monitor. It preserves linear speed
+and only ages stamps, by up to 256 ns, to disambiguate the smoother's
+repeated source stamps. For supported translating requests it limits
+yaw magnitude so both target wheels keep the direction of travel and
+a magnitude of at least 0.020 m/s. With the measured track, the
+recorded +0.035 m/s, −0.164 rad/s request becomes +0.035 m/s,
+approximately −0.086 rad/s. Its radius increases from about 0.21 m
+to 0.41 m. RPP's own collision check still evaluates its original
+arc. The independent HardStop and FootprintApproach evaluate the
+governed command. Check path tracking and clearance in the first
+supervised run, especially around tight inside corners.
+
+Pure turns and the v4 forward/reverse straight operating points keep
+their existing behavior. If Collision Monitor reduces the governed
+command below a feasible wheel or body target, the base holds zero.
+A subsequent fresh, feasible final command can restart through the
+existing session and measured-direction checks. There is no traction
+boost on curves or speed increase after Collision Monitor. Existing
+stall, encoder freshness, watchdog, lease and STOP/DISARM protections
+still apply. The existing pure-turn breakaway pulse is available only
+when the final yaw matches the uniquely stamped pre-monitor yaw.
+A slowed or unverified pure turn receives ordinary duty.
+
+The 358 ms run-to-date polling maximum is present in a diagnostic
+message at least 42.6 s before the stall while disarmed and with no
+lease. The exact maximum interval is outside the recorded per-poll
+samples. The maximum serial request at that point was 20 ms, with
+zero timeouts. During the failed curve, acknowledged drive samples
+showed 31–34 ms poll gaps and 7–11 ms ENC requests. Investigate a
+repeated idle gap with a motor-disabled startup capture if needed.
+This bag does not separate executor work from host scheduling before
+motion. The 150 ms runtime deadline is unchanged.
+
+### Install the incremental candidate
+
+With motor power disconnected and the previous launch stopped, run on
+the Mac:
+
+```bash
+cd ~/Documents/ee403w_physical_integration
+git bundle create ~/ee403w-feedback-v5.bundle 79bed0c..codex/physical-robot-integration
+scp ~/ee403w-feedback-v5.bundle robot@lidarbot.local:~/
+```
+
+On the Pi:
+
+```bash
+cd ~/ee403w_hardware_feedback
+git status --short
+git bundle verify "$HOME/ee403w-feedback-v5.bundle"
+git fetch "$HOME/ee403w-feedback-v5.bundle" refs/heads/codex/physical-robot-integration
+git merge --ff-only FETCH_HEAD
+source /opt/ros/jazzy/setup.bash
+(cd ros2_ws && colcon build --symlink-install --packages-select robot_base_bridge)
+```
+
+The new governor entry point requires the `robot_base_bridge` rebuild.
+The existing `robot_bringup` symlink install picks up the Python launch
+changes. In each new Pi terminal:
+
+```bash
+cd ~/ee403w_hardware_feedback
+source /opt/ros/jazzy/setup.bash
+source ros2_ws/install/setup.bash
+export LIDAR_ROBOT_ROOT="$PWD" PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+export ROS_DOMAIN_ID=83 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS EE403W_VALIDATED_GEOMETRY_FILE
+export RUN="$HOME/rover-runs/physical-feedback-v5-01"
+export V4_RUN="$HOME/rover-runs/physical-feedback-v4-01"
+export V3_RUN="$HOME/rover-runs/physical-feedback-v3-01"
+mkdir -p "$RUN"
+```
+
+With motor power disconnected:
+
+```bash
+python3 -c 'from lidar_robot.wheel_feedback import FEEDBACK_PROFILE; assert FEEDBACK_PROFILE == "wheel-feedback-v5"; print(FEEDBACK_PROFILE)'
+ros2 pkg executables robot_base_bridge | grep -F physical_twist_governor
+git rev-parse HEAD | tee "$RUN/commit.txt"
+./scripts/test.sh all
+```
+
+### Two new mirrored curve pulses and profile review
+
+With explicit authorization, a clear lane and the power-disconnect
+operator ready, start supervised calibration:
+
+```bash
+EE403W_WHEEL_FEEDBACK=1 EE403W_PHYSICAL_MOTION_TRACE=1 \
+  ros2 launch robot_bringup physical_nav.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
+  enable_motion:=true manual_slam_validated:=true calibration_only:=true \
+  2>&1 | tee "$RUN/calibration.log"
+```
+
+In the operator terminal, run the recorded curve and its mirror:
+
+```bash
+./scripts/calibrate_physical.sh batch "$RUN/pulses" --seconds 1 \
+  --trial curve-right:forward:0.035:-0.164 \
+  --trial curve-left:forward:0.035:0.164
+```
+
+Require both wheels to keep advancing, the measured turn to have the
+correct sign, and STOP/DISARM to be confirmed. Record the unchanged
+linear demand, reduced yaw before collision checking, actual speed
+and residual yaw and distance after zero. If the inside wheel still
+stalls, retain the bag and withhold profile approval. Check commanded
+versus actual curvature and that the combined stopping sweep fits the
+approved footprint and Collision Monitor envelopes.
+
+Reuse the passing v4 pure-axis receipts and retained v3 low-speed
+in-place turns from the same geometry and loading conditions. Use
+the actual recorder run paths if they differ:
+
+```bash
+./scripts/calibrate_physical.sh draft "$RUN/validated-geometry-v5-draft.json" \
+  "$RUN"/pulses/curve-*/result.json "$V4_RUN"/pulses/*/result.json \
+  "$V3_RUN"/pulses/cw-low-*/result.json "$V3_RUN"/pulses/ccw-low-*/result.json
+```
+
+The draft includes the curved stopping distance in the forward bound
+and the stopping yaw in the corresponding turn bound. Review the
+combined sweep, existing geometry and safety evidence. Keep approval
+false until all checks pass. An approved v4 profile cannot launch
+powered v5 exploration.
+
+After explicit v5 approval, install the reviewed profile as
+`~/.config/ee403w/validated-geometry-v5.json` and preserve the v4 file
+for rollback. Make the first run short and supervised.
+
+```bash
+export EE403W_VALIDATED_GEOMETRY_FILE="$HOME/.config/ee403w/validated-geometry-v5.json"
+EE403W_WHEEL_FEEDBACK=1 EE403W_PHYSICAL_MOTION_TRACE=1 \
+  ros2 launch robot_bringup physical_explore.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
+  enable_motion:=true manual_slam_validated:=true autonomous:=true \
+  2>&1 | tee "$RUN/autonomous-transition.log"
+```
+
+Start
+with the heading offset from the clear aisle so the first goal needs
+an in-place turn followed by an arc. For one bounded slowdown check,
+use a visible soft obstacle from outside the swept path with the
+disconnect operator ready. Observe zero electrical output for
+infeasible forward slowdown, then paired motion on a fresh feasible
+command after clearance returns. If the controller replans or recovers
+instead, verify the recorded safe stop. Stop on contact, persistent
+one-wheel motion, unexpected yaw, or unconfirmed DISARM. Keep the base STOP service ready:
+
+```bash
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```
+
+Record the chain during that run:
+
+```bash
+ros2 bag record -o "$RUN/curve-transition" --topics \
+  /cmd_vel_nav /cmd_vel_smoothed_raw /cmd_vel_smoothed /cmd_vel \
+  /collision_monitor_state /physical/motion_trace /physical/encoders \
+  /physical/base_fault /odom /scan /tf /tf_static /rosout
+```
+
 ## v4 minimum operating points and final loaded checks
 
 The failed v3 forward pulse kept requesting +0.010 m/s at every velocity

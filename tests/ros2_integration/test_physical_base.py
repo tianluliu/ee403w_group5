@@ -85,7 +85,7 @@ class PhysicalBaseWiringTests(unittest.TestCase):
         self.exercise_motion_session("0", "open-loop")
 
     def test_feedback_commands_follow_the_same_stop_and_recovery_path(self):
-        self.exercise_motion_session("1", "wheel-feedback-v4")
+        self.exercise_motion_session("1", "wheel-feedback-v5")
 
     def powered_base(self, feedback):
         with tempfile.TemporaryDirectory() as temp:
@@ -108,11 +108,13 @@ class PhysicalBaseWiringTests(unittest.TestCase):
     def test_feedback_honors_final_zero_during_rotation_ramps(self):
         base, mcu, _, clock = self.powered_base("1")
 
-        def publish(linear, yaw):
+        def publish(linear, yaw, *, before_monitor=None):
             msg = TwistStamped()
             msg.header.stamp = base.get_clock().now().to_msg()
             msg.header.frame_id = "base_link"
             msg.twist.linear.x = linear
+            msg.twist.angular.z = before_monitor if before_monitor is not None else yaw
+            base._on_governed_command(msg)
             msg.twist.angular.z = yaw
             base._on_command(msg)
             clock.advance(33)
@@ -137,6 +139,14 @@ class PhysicalBaseWiringTests(unittest.TestCase):
                 self.assertEqual(mcu.outputs, (0, 0))
                 self.assertTrue(base._stop(Trigger.Request(), Trigger.Response()).success)
                 self.assertEqual(mcu.state, protocol.STATE_DISARMED)
+
+        for sign in (-1, 1):
+            self.assertTrue(base._prepare(Trigger.Request(), Trigger.Response()).success)
+            publish(0, sign * 0.08, before_monitor=sign * 0.4)
+            self.assertLess(max(map(abs, mcu.outputs)), 60)
+            publish(0, 0)
+            self.assertEqual(mcu.outputs, (0, 0))
+            self.assertTrue(base._stop(Trigger.Request(), Trigger.Response()).success)
 
     def exercise_motion_session(self, feedback, expected_control):
         base, mcu, link, clock = self.powered_base(feedback)

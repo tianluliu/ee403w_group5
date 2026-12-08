@@ -134,7 +134,8 @@ def navigation_actions(context):
         raise ValueError("physical_backup requires the powered physical launch")
     path, cfg = physical_config(context, motion=motion)
     cfg.require_complete("physical_navigation")
-    feedback_backup = backup and os.environ.get("EE403W_WHEEL_FEEDBACK") == "1"
+    feedback = os.environ.get("EE403W_WHEEL_FEEDBACK") == "1"
+    feedback_backup = backup and feedback
     profile_path, profile = navigation_geometry(cfg, use_profile=backup or not motion,
                                                require_profile=feedback_backup)
     # RewrittenYaml applies each leaf to both physical costmaps. Footprint needs
@@ -170,8 +171,18 @@ def navigation_actions(context):
     if backup:
         tree_path, backup_actions = physical_backup_actions(profile_path, stop_polygons=stop_polygons)
         actions.extend(backup_actions)
+    if feedback:
+        governor = Node(package="robot_base_bridge", executable="physical_twist_governor",
+                        parameters=[{"track_width_m": cfg.drivetrain.track_width_m}])
+        actions.extend([
+            RegisterEventHandler(OnProcessExit(target_action=governor, on_exit=[
+                EmitEvent(event=Shutdown(reason="physical twist governor exited")),
+            ])),
+            governor,
+        ])
     return actions + nav2_actions(parameters, autostart=autostart, tree_path=tree_path,
-                                  geometry_aware=bool(profile), calibration=calibration)
+                                  geometry_aware=bool(profile), calibration=calibration,
+                                  govern_curvature=feedback)
 
 
 def rewrite_backup_tree(tree, *, geometry_aware=False):
@@ -243,17 +254,21 @@ def physical_backup_actions(profile_path="", *, stop_polygons=None):
     ]
 
 
-def nav2_actions(parameters, *, autostart=True, tree_path=None, geometry_aware=False, calibration=False):
+def nav2_actions(parameters, *, autostart=True, tree_path=None, geometry_aware=False,
+                 calibration=False, govern_curvature=False):
     # Only launch the navigation servers that have a defined route through
     # velocity smoothing and collision monitoring. There are no docking clients.
     nav_output = "calibration_unused_cmd_vel" if calibration else "cmd_vel_nav"
+    smoother_remaps = [("cmd_vel", "cmd_vel_nav")]
+    if govern_curvature:
+        smoother_remaps.append(("cmd_vel_smoothed", "cmd_vel_smoothed_raw"))
     servers = (
         ("nav2_controller", "controller_server", [("cmd_vel", nav_output)]),
         ("nav2_smoother", "smoother_server", []),
         ("nav2_planner", "planner_server", []),
         ("nav2_behaviors", "behavior_server", [("cmd_vel", nav_output)]),
         ("nav2_bt_navigator", "bt_navigator", []),
-        ("nav2_velocity_smoother", "velocity_smoother", [("cmd_vel", "cmd_vel_nav")]),
+        ("nav2_velocity_smoother", "velocity_smoother", smoother_remaps),
         ("nav2_collision_monitor", "collision_monitor", []),
     )
     if calibration:

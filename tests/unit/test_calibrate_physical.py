@@ -61,7 +61,7 @@ class CalibrationUtilitiesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "did not sustain motion"):
             CAL.verify_post_assist(drive, rows, 1_000_000_000, paired)
 
-    def test_draft_retains_only_the_proven_v3_rotation_receipts(self):
+    def test_draft_retains_pure_axis_receipts_and_requires_new_curves(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             files = []
@@ -75,17 +75,40 @@ class CalibrationUtilitiesTests(unittest.TestCase):
                                             "stopping_distance_m": 0.003, "stopping_yaw_rad": 0.004}))
                 files.append(path)
             output = root / "draft.json"
+            with self.assertRaisesRegex(ValueError, "two governed forward-curve receipts"):
+                CAL.draft_profile(output, files)
+            for sign in (-1, 1):
+                path = root / f"curve-{sign}.json"
+                path.write_text(json.dumps({"direction": "forward", "requested_speed": CAL.CURVE_SPEED,
+                                            "drive_control": "wheel-feedback-v5", "stop_confirmed": True,
+                                            "requested_yaw_rad_s": sign * CAL.CURVE_YAW,
+                                            "routed_yaw_rad_s": sign * 0.086,
+                                            "stopping_distance_m": 0.003, "stopping_yaw_rad": 0.004}))
+                files.append(path)
             with patch("builtins.input", side_effect=["-0.06", "0.26", "-0.19", "0.19", "0.02", *["0.01"] * 4]):
                 CAL.draft_profile(output, files)
             draft = json.loads(output.read_text())
-            self.assertEqual(draft["drive_control"], "wheel-feedback-v4")
+            self.assertEqual(draft["drive_control"], "wheel-feedback-v5")
             self.assertFalse(draft["deployment_approved"])
             self.assertIn("trial-4.json", draft["evidence"])
             bad = json.loads(files[-1].read_text())
-            bad["drive_control"] = "wheel-feedback-v3"
+            bad["drive_control"] = "wheel-feedback-v4"
             files[-1].write_text(json.dumps(bad))
-            with self.assertRaisesRegex(ValueError, "retained v3 low-speed in-place turns"):
+            with self.assertRaisesRegex(ValueError, "retained v4 pure axes"):
                 CAL.draft_profile(root / "invalid.json", files)
+
+    def test_curve_requires_observable_projection_before_collision_monitor(self):
+        for yaw in (-0.164, 0.164):
+            governed = 0.086 if yaw > 0 else -0.086
+            upstream = [(t, t, 0.035, yaw) for t in range(0, 1_000_000_000, 50_000_000)]
+            CAL.verify_upstream_pulse(upstream + [(1_000_000_000,) * 2 + (0, 0)],
+                                      "forward", 0.035, 1.0, yaw=yaw)
+            rows = [(t, s, x, governed) for t, s, x, _ in upstream]
+            topics = {CAL.RAW_SMOOTHER: upstream, "/cmd_vel_smoothed": rows, "/cmd_vel": rows}
+            self.assertEqual(CAL.verify_curve(topics, 0.035, yaw), governed)
+            topics["/cmd_vel"] = upstream
+            with self.assertRaisesRegex(ValueError, "final command unchanged"):
+                CAL.verify_curve(topics, 0.035, yaw)
 
     def test_recorder_sends_term_and_requires_metadata(self):
         with TemporaryDirectory() as directory, patch.object(CAL.os, "killpg") as send:
@@ -116,6 +139,6 @@ class CalibrationUtilitiesTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.object(CAL, "command_pulse", side_effect=KeyboardInterrupt):
             path = Path(directory)
             with self.assertRaises(KeyboardInterrupt):
-                CAL.batch(path, ["turn:right:0.08"], 1.0, "wheel-feedback-v4", False)
+                CAL.batch(path, ["turn:right:0.08"], 1.0, "wheel-feedback-v5", False)
             self.assertEqual(len(list(path.glob("*/failure.json"))), 1)
             self.assertEqual(len(list(path.glob("*/result.json"))), 0)

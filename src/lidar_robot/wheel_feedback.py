@@ -5,9 +5,19 @@ import math
 from .kinematics import DriveCommand, Twist, clamp_twist, twist_to_wheel_speeds
 
 
-FEEDBACK_PROFILE = "wheel-feedback-v4"
+FEEDBACK_PROFILE = "wheel-feedback-v5"
 MIN_FORWARD_MPS = 0.025
 MIN_REVERSE_MPS = 0.020
+MIN_TRANSLATING_WHEEL_MPS = 0.020
+
+
+def limit_translation_curvature(twist, track):
+    """Reduce yaw magnitude before Collision Monitor checks the actual shape."""
+    minimum = MIN_FORWARD_MPS if twist.linear > 0 else MIN_REVERSE_MPS
+    if not math.isfinite(twist.linear) or not math.isfinite(twist.angular) or abs(twist.linear) < minimum:
+        return twist
+    yaw_limit = (abs(twist.linear) - MIN_TRANSLATING_WHEEL_MPS) * 2 / track
+    return Twist(twist.linear, math.copysign(min(abs(twist.angular), yaw_limit), twist.angular))
 
 
 class WheelFeedback:
@@ -43,11 +53,12 @@ class WheelFeedback:
         self._assist_started_ms = None
         self._assist_pulsing = False
 
-    @staticmethod
-    def operating_command(twist):
+    def operating_command(self, twist):
         # Stop the complete request if the downstream safety chain has
         # reduced translation below the supported operating points.
         if 0 < twist.linear < MIN_FORWARD_MPS or -MIN_REVERSE_MPS < twist.linear < 0:
+            return Twist()
+        if twist.linear and abs(twist.linear) - abs(twist.angular) * self.track / 2 < MIN_TRANSLATING_WHEEL_MPS - 1e-9:
             return Twist()
         return twist
 
@@ -59,7 +70,7 @@ class WheelFeedback:
         duty = min(self.duty_cap, self.CCW_ASSIST_DUTY)
         return duty if directions == (-1, 1) and max(feedforward) < duty else 0
 
-    def compute(self, twist, measured, now_ms):
+    def compute(self, twist, measured, now_ms, *, allow_startup_assist=True):
         self.assist_applied = False
         if twist == Twist():
             self.reset()
@@ -102,7 +113,7 @@ class WheelFeedback:
         # request, including through dips below the band or changes of sign.
         feedforward = tuple(abs(v) * 1000 / (self.FORWARD if sign > 0 else self.REVERSE)[i]
                             for i, (v, sign) in enumerate(zip(requested, directions)))
-        assist_duty = self._startup_duty(target_twist, directions, feedforward)
+        assist_duty = self._startup_duty(target_twist, directions, feedforward) if allow_startup_assist else 0
         if not assist_duty or all(moving):
             self._end_assist()
         if all(moving):
