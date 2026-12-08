@@ -2,40 +2,46 @@
 """Mac Tk controller and a stdio relay for the authenticated Pi SSH session."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import re
-import selectors
+import select
 import socket
-import subprocess
 import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from lidar_robot.manual_control import DEADMAN_S, KEYS, SOCKET_PATH  # noqa: E402
-
-REMOTE_RELAY = "python3 ~/ee403w_hardware_feedback/scripts/manual_rover.py --relay"
+from lidar_robot.manual_control import GUI_PROOF_S, KEYS, SOCKET_PATH  # noqa: E402
+from lidar_robot.manual_link import ManualLink  # noqa: E402
 
 
 def relay():
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer, selectors.DefaultSelector() as watch:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.connect(str(SOCKET_PATH))
-        watch.register(0, selectors.EVENT_READ)
-        watch.register(peer, selectors.EVENT_READ)
+        local = peer.fileno()
+        for fd in (0, 1, local):
+            os.set_blocking(fd, False)
+        destinations = {0: local, local: 1}
+        buffers = {1: b"", local: b""}
+        eof = False
+        # One stalled output cannot block the opposite direction. Keep
+        # only bounded queues and drop the local connection on SSH EOF.
         while True:
-            for ready, _ in watch.select():
-                if ready.fileobj == 0:
-                    data = os.read(0, 1024)
-                    if not data:
+            if eof and not buffers[local]:
+                return
+            sources = [fd for fd, dest in destinations.items()
+                       if len(buffers[dest]) < 4096 and (fd != 0 or not eof)]
+            readable, writable, _ = select.select(sources, [fd for fd in buffers if buffers[fd]], [])
+            for fd in readable:
+                data = os.read(fd, 1024)
+                if not data:
+                    if fd == local:
                         return
-                    peer.sendall(data)
+                    eof = True
                 else:
-                    data = peer.recv(4096)
-                    if not data:
-                        return
-                    sys.stdout.buffer.write(data)
-                    sys.stdout.buffer.flush()
+                    buffers[destinations[fd]] += data
+            for fd in writable:
+                buffers[fd] = buffers[fd][os.write(fd, buffers[fd]):]
 
 
 class HeldDirection:
@@ -63,9 +69,10 @@ class Controller:
     def __init__(self, window, tk, ttk):
         self.window = window
         self.tk = tk
-        self.process = None
-        self.buffer = b""
-        self.last_packet = 0.0
+        self.transport = None
+        self.last_ui = time.monotonic()
+        self.last_status = None
+        self.last_notice = ""
         self.arm = False
         self.state = "disarmed"
         self.keys = HeldDirection()
@@ -117,8 +124,8 @@ class Controller:
         window.bind("<KeyPress>", self.key_press)
         window.bind("<KeyRelease>", self.key_release)
         window.bind("<FocusOut>", lambda _: window.after_idle(self.check_focus))
-        window.bind("<Deactivate>", lambda event: self.emergency() if event.widget is window else None)
-        window.bind("<Unmap>", lambda event: self.emergency() if event.widget is window else None)
+        window.bind("<Deactivate>", lambda event: self.emergency("focus_loss") if event.widget is window else None)
+        window.bind("<Unmap>", lambda event: self.emergency("focus_loss") if event.widget is window else None)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.after(20, self.poll)
 
@@ -134,89 +141,59 @@ class Controller:
         self.log.configure(state="disabled")
 
     def connect(self):
-        if self.process:
+        if self.transport and not self.transport.closed:
             return
         host = self.host.get().strip()
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", host):
             self.add_log("Enter a hostname or an IPv4 address.")
             return
-        try:
-            self.process = subprocess.Popen(
-                ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ClearAllForwardings=yes",
-                 "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=1",
-                 "-S", str(Path.home() / ".ssh/ee403w-%C"), f"robot@{host}", REMOTE_RELAY],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            for pipe in (self.process.stdin, self.process.stdout, self.process.stderr):
-                os.set_blocking(pipe.fileno(), False)
-        except OSError as exc:
-            self.add_log(str(exc))
-            self.disconnect()
-            return
-        self.buffer = b""
-        self.last_packet = time.monotonic()
+        self.transport = ManualLink(host)
+        self.last_status = None
+        self.last_notice = ""
         self.link.set("Connecting over SSH…")
         self.window.focus_set()
 
     def _write(self, data):
-        if not self.process:
-            return False
-        try:
-            line = (json.dumps(data, separators=(",", ":")) + "\n").encode()
-            if os.write(self.process.stdin.fileno(), line) != len(line):
-                raise OSError("partial SSH write")
-            return True
-        except OSError:
-            self.disconnect(send_stop=False)
-            return False
+        if self.transport:
+            self.transport.update(time.monotonic(), "", self.speed.get())
+            self.transport.request(data["event"])
 
-    def disconnect(self, *, send_stop=True):
-        if send_stop and self.process and self.connected:
-            self._write({"event": "stop"})
-        self.keys.clear()
-        self.arm = self.connected = False
-        self.state = "disarmed"
-        if self.process:
-            process, self.process = self.process, None
-            process.stdin.close()
-            # EOF lets the Pi relay close its local socket. Reap without
-            # blocking the GUI or waiting for SSH to deliver a response.
-            self.window.after(30, lambda: self._reap(process))
-        self.link.set("Disconnected")
-        self.telemetry.set("Motor status unknown. Check Pi STOP/DISARM confirmation.")
-        self.warning.set("")
-
-    def _reap(self, process):
-        if process.poll() is None:
-            process.terminate()
-            self.window.after(80, lambda: self._reap(process))
-        else:
-            process.stdout.close()
-            process.stderr.close()
-
-    def enable(self):
-        self.window.focus_set()
-        if self.connected and self.state == "disarmed" and not self.held:
-            self.arm = True
-        else:
-            self.add_log("Connect and release all directions before enabling.")
-
-    def emergency(self):
+    def _clear_control(self):
         self.keys.clear()
         self.arm = False
         self.state = "disarmed"
+
+    def disconnect(self):
+        self._clear_control()
+        self.connected = False
+        if self.transport:
+            self._write({"event": "operator_disconnect"})
+        self.link.set("Disconnecting…")
+
+    def enable(self):
+        self.window.focus_set()
+        if self.connected and self.state == "disarmed" and not self.held and not self.arm:
+            self.arm = True
+            self._write({"event": "arm"})
+        else:
+            self.add_log("Connect and release all directions before enabling.")
+
+    def emergency(self, reason="stop"):
+        self._clear_control()
         if self.connected:
-            self._write({"event": "stop"})
+            self._write({"event": reason})
 
     def close(self):
-        self.emergency()
-        self.disconnect(send_stop=False)
+        self._clear_control()
+        if self.transport:
+            self._write({"event": "gui_closed"})
         self.window.after(150, self.window.destroy)
 
     def check_focus(self):
         if self.window.focus_displayof() is None:
             self.held.clear()
             if self.keys.active or self.arm or self.state != "disarmed":
-                self.emergency()
+                self.emergency("focus_loss")
 
     def press(self, key):
         if key in self.release_jobs:
@@ -266,60 +243,47 @@ class Controller:
         if status["state"] != "enabled":
             self.keys.clear()
         self.state = status["state"]
+        self.arm = False
         linear, angular = status["command"]
         odom = status["odom"]
         pose = f"x {odom[0]:+.2f} m   y {odom[1]:+.2f} m   yaw {odom[2]:+.2f} rad" if odom else "Odometry unavailable"
+        safe_v, safe_w = status["safe_command"]
         self.telemetry.set(f"Uno {status['mcu']}  |  Session {self.state}\n"
-                           f"Command {linear:+.3f} m/s  {angular:+.2f} rad/s  |  {status['collision']}\n{pose}")
+                           f"Command {linear:+.3f} m/s  {angular:+.2f} rad/s\n"
+                           f"Collision output {safe_v:+.3f} m/s  {safe_w:+.2f} rad/s  |  {status['collision']}\n{pose}")
         warnings = (status["fault"], status["blocker"], status["power"])
         self.warning.set("  ".join(dict.fromkeys(item for item in warnings if item and item != "OK")))
         self.add_log(status["note"])
 
-    @staticmethod
-    def _read(pipe):
-        try:
-            return os.read(pipe.fileno(), 4096)
-        except BlockingIOError:
-            return None
-
     def poll(self):
-        process = self.process
-        if process:
-            try:
-                errors = self._read(process.stderr)
-                if errors:
-                    self.add_log(errors.decode(errors="replace").strip())
-                chunk = self._read(process.stdout)
-                if chunk == b"" or process.poll() is not None:
-                    self.disconnect(send_stop=False)
-                elif chunk:
-                    self.buffer += chunk
-                    if len(self.buffer) > 8192:
-                        raise ValueError("SSH telemetry backlog")
-                    token = None
-                    while b"\n" in self.buffer:
-                        line, self.buffer = self.buffer.split(b"\n", 1)
-                        packet = json.loads(line)
-                        if "status" in packet:
-                            self._update_status(packet["status"])
-                        if "token" in packet:
-                            token = packet["token"]
-                    if token is not None:
-                        self.last_packet = time.monotonic()
-                        self.connected = True
-                        self.link.set("Connected over SSH")
-                        self.check_focus()
-                        self._write({"token": token, "key": self.keys.key, "level": self.speed.get(), "arm": self.arm})
-                        self.arm = False
-                if self.connected and time.monotonic() - self.last_packet >= DEADMAN_S:
-                    self.add_log("SSH heartbeat lost. Reconnect and enable again.")
-                    self.disconnect()
-                elif not self.connected and time.monotonic() - self.last_packet > 8:
-                    self.add_log("SSH connection timed out.")
-                    self.disconnect()
-            except (OSError, ValueError, KeyError) as exc:
-                self.add_log(f"Connection error: {exc}")
-                self.disconnect()
+        now = time.monotonic()
+        link = self.transport
+        if link:
+            if now - self.last_ui >= GUI_PROOF_S and (self.state != "disarmed" or self.arm):
+                self.emergency("gui_deadline")
+            if link.closed:
+                self.add_log(link.reason)
+                self._clear_control()
+                self.connected = False
+                self.transport = None
+                self.link.set("Disconnected · click Connect")
+                self.telemetry.set("Motor status unknown. Check Pi STOP/DISARM confirmation.")
+            elif link.connected:
+                self.connected = True
+                self.link.set("Connected over SSH")
+                if link.notice != self.last_notice:
+                    self.last_notice = link.notice
+                    self.add_log(link.notice)
+                    self._clear_control()
+                status = link.status
+                if status is not None and status is not self.last_status:
+                    self.last_status = status
+                    self._update_status(status)
+                self.check_focus()
+            if not link.closed:
+                # A slow callback cannot make older input appear fresh.
+                link.update(now, self.keys.key if self.connected else "", self.speed.get())
+        self.last_ui = now
         self.window.after(20, self.poll)
 
 

@@ -16,13 +16,16 @@ from lifecycle_msgs.srv import GetState
 from nav2_msgs.msg import CollisionMonitorState
 from nav_msgs.msg import Odometry
 from rclpy.clock import Clock, ClockType
+from rclpy.executors import ExternalShutdownException
+from rclpy._rclpy_pybind11 import RCLError
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
-from lidar_robot.manual_control import CHALLENGE_S, DEADMAN_S, SOCKET_PATH, TICK_S, ManualSession
+from lidar_robot.manual_control import CHALLENGE_S, DEADMAN_S, SOCKET_PATH, STOP_REASONS, TICK_S, ManualSession
+from lidar_robot.wheel_feedback import MIN_FORWARD_MPS, MIN_REVERSE_MPS
 
 
 class PowerMonitor:
@@ -79,8 +82,12 @@ class ManualReceiver(Node):
         self.listener.listen(1)
         self.listener.setblocking(False)
         self.peer = None
-        self.buffer = b""
-        self.next_challenge = self.next_status = self.next_route = 0.0
+        self.buffer = self.pending = b""
+        self.pending_since = 0.0
+        self.next_challenge = self.next_status = 0.0
+        self.max_graph_ms = 0.0
+        self.last_rejection_log = 0.0
+        self.peer_stop = ""
         self.last_tick = time.monotonic()
         self.prepare_call = self.stop_call = None
         self.prepare_due = self.stop_due = 0.0
@@ -91,6 +98,8 @@ class ManualReceiver(Node):
         self.mcu = "Unknown"
         self.mcu_received = -math.inf
         self.collision = "No collision zone reported"
+        self.published = self.safe_command = (0.0, 0.0)
+        self.safe_at = -math.inf
         self.scan = self.odom = None
         self.output = self.create_publisher(TwistStamped, "/cmd_vel_nav", 1)
         self.prepare = self.create_client(Trigger, "/physical_base/prepare_motion")
@@ -99,12 +108,16 @@ class ManualReceiver(Node):
                           for name in ("velocity_smoother", "collision_monitor")}
         self.create_subscription(LaserScan, "/scan", self._scan, qos_profile_sensor_data)
         self.create_subscription(Odometry, "/odom", self._odom, qos_profile_sensor_data)
+        self.create_subscription(TwistStamped, "/cmd_vel", self._safe_command, 1)
         self.create_subscription(CollisionMonitorState, "/collision_monitor_state", self._collision, 10)
         self.create_subscription(String, "/physical/encoders", self._encoders, 1)
         self.create_subscription(String, "/physical/base_fault", self._fault,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(TICK_S, self._tick, clock=self.clock)
+        self.route_done = threading.Event()
+        self.route_worker = threading.Thread(target=self._poll_route, daemon=True)
+        self.route_worker.start()
         self.get_logger().info("Manual receiver ready for an authenticated SSH connection")
 
     def _scan(self, msg):
@@ -130,6 +143,10 @@ class ManualReceiver(Node):
         else:
             self.odom = None
 
+    def _safe_command(self, msg):
+        self.safe_command = msg.twist.linear.x, msg.twist.angular.z
+        self.safe_at = time.monotonic()
+
     def _collision(self, msg):
         self.collision = msg.polygon_name or "Clear"
 
@@ -146,7 +163,16 @@ class ManualReceiver(Node):
                 (data.get("encoder_hold") or data.get("session_revoke_reason") == "stale_cmd_without_lease")):
             self._halt("Base reported a command or encoder freshness hold")
 
+    def _poll_route(self):
+        while not self.route_done.is_set() and rclpy.ok(context=self.context):
+            try:
+                self._refresh_route()
+            except RCLError:
+                self.route_ok = False
+            self.route_done.wait(0.25)
+
     def _refresh_route(self):
+        began = time.monotonic()
         for client, pending in self.lifecycle.items():
             if pending is True:
                 continue
@@ -164,6 +190,10 @@ class ManualReceiver(Node):
             [(info.node_namespace, info.node_name) for info in self.get_publishers_info_by_topic(topic)]
             == [("/", name)] for topic, name in expected.items()
         )
+        duration_ms = (time.monotonic() - began) * 1000
+        self.max_graph_ms = max(self.max_graph_ms, duration_ms)
+        if duration_ms >= 50:
+            self.get_logger().warning(f"ROS route status queries took {duration_ms:.1f} ms", throttle_duration_sec=2.0)
 
     def _blocker(self, now):
         if self.fault:
@@ -189,6 +219,7 @@ class ManualReceiver(Node):
         msg.header.frame_id = "base_link"
         msg.twist.linear.x, msg.twist.angular.z = command
         self.output.publish(msg)
+        self.published = command
 
     def _send_stop(self):
         self.stop_confirmed = False
@@ -199,6 +230,7 @@ class ManualReceiver(Node):
     def _halt(self, reason):
         self.session.stop()
         self.note = reason
+        self.next_status = 0.0
         self._publish()
         self._send_stop()
 
@@ -206,7 +238,10 @@ class ManualReceiver(Node):
         if self.peer:
             self.peer.close()
             self.peer = None
-        self._halt(reason)
+        if self.session.state != "disarmed":
+            self._halt(reason)
+        else:
+            self.get_logger().info(reason)
 
     def _service_results(self, now):
         if self.stop_call is not None and self.stop_call.done():
@@ -214,6 +249,7 @@ class ManualReceiver(Node):
             self.stop_call = None
             self.stop_confirmed = response.success
             self.note += " | " + response.message
+            self.next_status = 0.0
             if response.success:
                 self.mcu = "DISARMED"
             self.get_logger().info(self.note)
@@ -235,10 +271,19 @@ class ManualReceiver(Node):
             self._halt("Preparation timed out. Restart if DISARM cannot be confirmed.")
 
     def _handle(self, message, now):
+        if self.session.state != "disarmed" and (reason := self._deadline_reason(now)):
+            self._halt(reason)
+        previous = self.session.rejection
         event = self.session.receive(message, now)
-        if event == "stop":
-            self._halt("Operator STOP")
+        if message.get("token") is not None and self.session.rejection:
+            if now - self.last_rejection_log >= 1.0 and (self.session.state != "disarmed" or not previous):
+                self.last_rejection_log = now
+                self.get_logger().warning(f"Manual heartbeat rejected: {self.session.rejection}")
+        if event in STOP_REASONS:
+            self.peer_stop = event
+            self._halt(STOP_REASONS[event])
         elif event == "prepare":
+            self.peer_stop = ""
             blocker = self._blocker(now)
             if blocker or self.prepare_call or self.stop_call or not self.stop_confirmed or not self.prepare.service_is_ready():
                 self.note = blocker or "Waiting for the base or confirmed DISARM"
@@ -248,71 +293,109 @@ class ManualReceiver(Node):
             self.prepare_due = now + 1.0
             self.note = "Preparing at rest"
 
-    def _exchange(self, now, command):
+    def _status(self, now):
+        command = self.published
+        safe = self.safe_command if now - self.safe_at < DEADMAN_S else (0.0, 0.0)
+        collision = self.collision
+        if any(command) and collision.startswith("VelocityPolygon"):
+            if "HardStop" in collision:
+                collision = "Obstacle HardStop"
+            elif 0 < safe[0] < MIN_FORWARD_MPS or -MIN_REVERSE_MPS < safe[0] < 0:
+                collision = "Obstacle slowdown below drive minimum"
+            else:
+                collision = "Obstacle slowdown"
+        elif any(command) and collision == "FootprintApproach":
+            collision = "Obstacle approach protection"
+        return {
+            "state": self.session.state, "mcu": self.mcu if now - self.mcu_received < 2 else "Unknown",
+            "command": command, "safe_command": safe, "note": self.note, "collision": collision,
+            "odom": self.odom[2] if self.odom else None, "fault": self.fault,
+            "power": self.power.status(now), "blocker": self._blocker(now),
+        }
+
+    def _exchange(self, now):
         if self.peer is None:
             try:
                 self.peer, _ = self.listener.accept()
                 self.peer.setblocking(False)
             except BlockingIOError:
                 return
-            self.buffer = b""
+            self.buffer = self.pending = b""
+            self.peer_stop = ""
             self.next_challenge = self.next_status = 0.0
         try:
             try:
-                chunk = self.peer.recv(1024)
+                chunk = self.peer.recv(4096)
             except BlockingIOError:
                 chunk = None
             if chunk == b"":
-                self._disconnected("SSH connection closed")
+                suffix = f" after {STOP_REASONS[self.peer_stop]}" if self.peer_stop else " without GUI disconnect message"
+                self._disconnected("SSH relay EOF" + suffix)
                 return
             if chunk:
                 self.buffer += chunk
-                if len(self.buffer) > 1024:
-                    raise ValueError("manual input buffer exceeded")
                 while b"\n" in self.buffer:
                     line, self.buffer = self.buffer.split(b"\n", 1)
-                    self._handle(json.loads(line), now)
-            packet = {}
-            if now >= self.next_challenge:
+                    if len(line) > 256:
+                        raise ValueError("oversize manual frame")
+                    self._handle(json.loads(line), time.monotonic())
+                if len(self.buffer) > 256:
+                    raise ValueError("unterminated manual frame")
+            if self.pending and now - self.pending_since >= DEADMAN_S:
+                self._disconnected("SSH relay telemetry pipe backpressure for 150 ms")
+                return
+            if not self.pending and now >= self.next_challenge:
+                stamp = time.monotonic()
                 self.next_challenge = now + CHALLENGE_S
-                packet["token"] = self.session.challenge(now)
-            if now >= self.next_status:
-                self.next_status = now + 0.25
-                packet["status"] = {
-                    "state": self.session.state, "mcu": self.mcu if now - self.mcu_received < 2 else "Unknown",
-                    "command": command, "note": self.note, "collision": self.collision,
-                    "odom": self.odom[2] if self.odom else None, "fault": self.fault,
-                    "power": self.power.status(now), "blocker": self._blocker(now),
-                }
-            if packet:
-                payload = (json.dumps(packet) + "\n").encode()
-                if self.peer.send(payload) != len(payload):
-                    raise OSError("manual telemetry backpressure")
-        except (OSError, ValueError):
-            self._disconnected("Manual connection failed or sent invalid data")
+                packet = {"token": self.session.challenge(stamp)}
+                if now >= self.next_status:
+                    self.next_status = now + 0.25
+                    packet["status"] = self._status(stamp)
+                self.pending = (json.dumps(packet) + "\n").encode()
+                self.pending_since = stamp
+            if self.pending:
+                try:
+                    self.pending = self.pending[self.peer.send(self.pending):]
+                except BlockingIOError:
+                    pass
+        except OSError as exc:
+            self._disconnected(f"SSH relay local socket I/O failed (errno {exc.errno}): {exc.strerror}")
+        except ValueError as exc:
+            self._disconnected(f"Manual protocol frame rejected: {exc}")
+
+    def _deadline_reason(self, now):
+        gap_ms = (now - self.last_tick) * 1000
+        if gap_ms >= DEADMAN_S * 1000:
+            return f"Pi velocity publisher gap {gap_ms:.1f} ms (max route status query {self.max_graph_ms:.1f} ms)"
+        if self.session.expired(now):
+            age_ms = (now - self.session.last) * 1000 if self.session.last is not None else math.inf
+            detail = self.session.rejection or "no fresh challenge reply"
+            return (f"Manual intent deadline expired: {detail}; last accepted {age_ms:.1f} ms ago, "
+                    f"last round trip {self.session.challenge_age_ms} ms")
+        return ""
 
     def _tick(self):
         now = time.monotonic()
-        if now >= self.next_route:
-            self.next_route = now + 0.25
-            self._refresh_route()
         if self.session.state != "disarmed":
-            reason = self._blocker(now)
-            if reason or now - self.last_tick >= DEADMAN_S or self.session.expired(now):
-                self._halt(reason or "Manual heartbeat or publisher deadline missed")
-        self.last_tick = now
+            reason = self._deadline_reason(now) or self._blocker(now)
+            if reason:
+                self._halt(reason)
+                self.last_tick = time.monotonic()
+                return
         self._service_results(now)
-        self._exchange(now, self.session.command(now))
+        self._exchange(now)
+        now = time.monotonic()
         if self.session.state != "disarmed":
-            # Recheck after local I/O so an overdue callback cannot restamp
-            # stale intent or conceal a publication gap.
-            now = time.monotonic()
-            if now - self.last_tick >= DEADMAN_S or self.session.expired(now):
-                self._halt("Manual heartbeat or publisher deadline missed")
+            reason = self._deadline_reason(now)
+            if reason:
+                self._halt(reason)
             else:
                 self._publish(self.session.command(now))
+        self.last_tick = now
 
     def destroy_node(self):
+        self.route_done.set()
+        self.route_worker.join(timeout=0.3)
         if self.peer:
             self.peer.close()
         self.listener.close()
@@ -328,7 +411,7 @@ def main():
     try:
         node = ManualReceiver()
         rclpy.spin(node)
-    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         if node is not None:

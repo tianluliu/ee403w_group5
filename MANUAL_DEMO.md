@@ -12,19 +12,20 @@ the Pi and transfer it over SSH.
 
 ```bash
 cd ~/Documents/ee403w_physical_integration
-git bundle create ~/ee403w-manual.bundle 82172ddc642b04d1f4938becca65b56cc7bf03c0..codex/physical-robot-integration
-scp ~/ee403w-manual.bundle robot@lidarbot.local:~/
+git bundle create ~/ee403w-manual-final.bundle f4b2964c6c5633dc8b41adf305e5dba60b934101..codex/physical-robot-integration
+scp ~/ee403w-manual-final.bundle robot@lidarbot.local:~/
 ```
 
-On the Pi, stop previous ROS launches and preserve the local TOMLs and
+Use the updated Mac GUI with the updated Pi receiver. On the Pi, stop
+previous ROS launches and preserve the local TOMLs and
 approved profile in `~/.config/ee403w`. If the tracked worktree has edits,
 save them separately before updating.
 
 ```bash
 cd ~/ee403w_hardware_feedback
 git status --short
-git bundle verify ~/ee403w-manual.bundle
-git fetch ~/ee403w-manual.bundle refs/heads/codex/physical-robot-integration
+git bundle verify ~/ee403w-manual-final.bundle
+git fetch ~/ee403w-manual-final.bundle refs/heads/codex/physical-robot-integration
 git merge --ff-only FETCH_HEAD
 
 source /opt/ros/jazzy/setup.bash
@@ -41,7 +42,7 @@ vcgencmd get_throttled
 
 If `vcgencmd` is missing on Ubuntu ARM64, install `libraspberrypi-bin`
 with `sudo apt install libraspberrypi-bin`. The command must work as
-`robot`. Bit 0 means currently undervolted. A set bit 16 records prior
+`robot`. On this Pi, membership in the `video` group supplies access. Bit 0 means currently undervolted. A set bit 16 records prior
 undervoltage and stays visible in the GUI. Current undervoltage or an
 observed new event inhibits the current launch. Unavailable power
 telemetry also prevents arming. Keep motor power disconnected if
@@ -124,7 +125,8 @@ disarms the rover.
    directions on a short supervised run. Hold **W** forward, **S**
    reverse, **A** counterclockwise or **D** clockwise. Click-and-hold
    buttons do the same. Releasing the control requests zero through
-   the existing deceleration limits. **Space** or the red **STOP**
+   the existing deceleration limits. The GUI shows the request, actual
+   Collision Monitor output, and obstacle slowdown or HardStop. **Space** or the red **STOP**
    button calls the base STOP/DISARM service immediately. **Escape**
    stops and closes the GUI.
 3. Verify STOP/DISARM after a brief hold, and again after focusing
@@ -135,8 +137,14 @@ disarms the rover.
 4. For the demo, drive short legs and turn in place with room around the
    rover. Watch the GUI for holds and faults. Low speed requests are
    0.025 m/s forward, 0.020 m/s reverse, and 0.08 rad/s turning. Full
-   requests are 0.05 m/s, 0.04 m/s and 0.4 rad/s respectively. Collision
-   Monitor can reduce these speeds or stop the rover.
+   requests are 0.05 m/s, 0.04 m/s and 0.4 rad/s respectively. The
+   outer manual forward/turn slowdown band retains 50% of a request
+   and the outer reverse band retains 80%. Full forward slows to
+   0.025 m/s. Low forward can still hold below the drive minimum.
+   The GUI shows the resulting Collision Monitor output and the active
+   obstacle limit. If a forward HardStop holds the rover, try reverse
+   only with a clear retreat corridor. The turn envelope can still hold
+   either rotation.
 
 If the GUI loses heartbeat, network, or focus, the Pi revokes the
 manual session and requests STOP/DISARM. If the red power LED goes out,
@@ -168,11 +176,15 @@ If you started the dedicated Mac SSH connection, close it with
 
 ## Command and safety path
 
-The Pi publishes freshly stamped manual commands every 25 ms from
-a steady-clock timer. Operator heartbeats echo short-lived Pi
-challenges. Loss of intent or a local scheduling gap reaching
-150 ms revokes preparation and requests STOP/DISARM. Key release
-sends a neutral request. There is no automatic reauthorization.
+The Pi publishes freshly stamped commands every 25 ms on a steady
+clock. SSH runs in a Mac background thread. It echoes Pi challenges
+only while it has recent evidence that Tk is servicing input. The Pi
+counts challenge transit and GUI proof age inside the existing 150 ms
+budget. The GUI stops on a 75 ms event-loop lapse. Pi command and
+watchdog deadlines are unchanged. ROS route queries run on a separate worker from the publisher. A timeout disarms the session.
+If SSH remains open, click Enable motors after resolving the reason.
+If SSH closes, click Connect, then Enable motors. Both paths require
+an explicit new authorization. Key release still sends neutral.
 The command path is receiver → velocity smoother → V5 governor
 → Collision Monitor → physical base → Uno. The approved padded
 footprint is supplied directly to FootprintApproach. Existing
@@ -196,3 +208,28 @@ Foxglove client received map data with only the five selected topics
 advertised. The map saver wrote YAML and PGM files. These results
 leave live Pi timing, the SSH connection to that Pi, and supervised
 powered operation for the physical demonstration.
+
+The follow-up passed 516 Mac and ARM Jazzy unit tests and 19 Jazzy
+integration tests. A 25-second command stream stayed inside the
+publisher deadline with injected network jitter and slow graph calls.
+The ARM Jazzy full-stack replay confirmed the new forward slowdown,
+reverse departure from a front obstruction, both signed turns through
+the outer slowdown band, and exact zero for front and rear HardStop.
+
+### Diagnosing a manual interruption
+
+The Pi now logs the specific failure before the STOP/DISARM receipt.
+`Pi velocity publisher gap` includes the measured gap and maximum ROS
+route-query time. `Manual intent deadline expired` includes the latest
+round-trip time and any expired or out-of-order challenge. The GUI and
+Pi separately identify event-loop stops, focus loss, operator STOP,
+intentional disconnect, unexpected relay EOF, malformed frames, and
+socket backpressure. The GUI surfaces SSH exit errors when available.
+An EOF alone does not identify a network outage.
+
+The f4b2964 Pi logs recorded two grouped heartbeat/publisher stops,
+two grouped protocol/transport errors, three relay EOFs, and separate
+obstacle slowdowns and HardStops. Those logs did not record challenge
+ages, actual publisher intervals, or transport errors. A later idle
+network check saw 11–16 ms ICMP RTT across eight packets. It cannot
+attribute earlier interruptions.

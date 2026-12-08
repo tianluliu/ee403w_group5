@@ -9,6 +9,9 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+
+from lidar_robot.manual_link import ManualLink
 
 try:
     import rclpy
@@ -85,10 +88,13 @@ class ManualReceiverTests(unittest.TestCase):
         token = None
         last_scan = 0.0
 
-        def pump(seconds, *, key="", heartbeat=True, arm=False):
+        def pump(seconds, *, key="", heartbeat=True, arm=False, jitter=False, ui=None):
             nonlocal incoming, token, last_scan
             deadline = time.monotonic() + seconds
+            send_after = 0.0
             while time.monotonic() < deadline:
+                if ui is not None:
+                    ui.update(time.monotonic(), key, 1)
                 if time.monotonic() - last_scan > 0.035:
                     last_scan = time.monotonic()
                     stamp = simulator.get_clock().now().to_msg()
@@ -113,13 +119,15 @@ class ManualReceiverTests(unittest.TestCase):
                     packet = json.loads(line)
                     if "token" in packet:
                         token = packet["token"]
-                if token is not None and heartbeat:
-                    frame = (json.dumps({"token": token, "key": key, "level": 1, "arm": arm}) + "\n").encode()
+                if token is not None and heartbeat and time.monotonic() >= send_after:
+                    frame = (json.dumps({"token": token, "key": key, "level": 1, "arm": arm, "gui_age_ms": 0}) + "\n").encode()
                     if relay:
                         relay.stdin.write(frame)
                         relay.stdin.flush()
                     else:
                         peer.sendall(frame)
+                    if jitter:
+                        send_after = time.monotonic() + (0.055 if token % 3 else 0.013)
                     token = None
                     arm = False
 
@@ -136,9 +144,16 @@ class ManualReceiverTests(unittest.TestCase):
             self.assertFalse(commands)
             pump(0.25, arm=True)
             self.assertEqual(receiver.session.state, "enabled")
-            pump(0.35, key="w")
+            original_refresh = receiver._refresh_route
+
+            def slow_graph_query():
+                time.sleep(0.18)
+                original_refresh()
+
+            with patch.object(receiver, "_refresh_route", side_effect=slow_graph_query):
+                pump(float(os.environ.get("EE403W_MANUAL_STREAM_TEST_S", "3")), key="w", jitter=True)
             samples = [stamp for stamp, linear, _ in commands if linear == 0.05]
-            self.assertGreaterEqual(len(samples), 8)
+            self.assertGreaterEqual(len(samples), 100)
             # ROS publishes between SSH heartbeats and retains the 150 ms deadline.
             self.assertLess(max(b - a for a, b in zip(samples, samples[1:])), 150_000_000)
             peer.sendall(b'{"event":"idle"}\n')
@@ -157,6 +172,16 @@ class ManualReceiverTests(unittest.TestCase):
             pump(0.1)
             self.assertEqual(receiver.session.state, "disarmed")
             self.assertTrue(receiver.stop_confirmed)
+            pump(0.25, arm=True)
+            self.assertEqual(receiver.session.state, "enabled")
+            receiver.last_tick -= 0.16
+            pump(0.10)
+            self.assertIn("Pi velocity publisher gap", receiver.note)
+            self.assertEqual(receiver.session.state, "disarmed")
+            pump(0.25, arm=True)
+            peer.sendall(b'{"event":"focus_loss"}\n')
+            pump(0.1)
+            self.assertIn("GUI focus lost", receiver.note)
             power.value = "Undervoltage detected"
             pump(0.25, arm=True)
             self.assertEqual(events[-1], "stop")
@@ -187,6 +212,32 @@ class ManualReceiverTests(unittest.TestCase):
             pump(0.14, heartbeat=False)
             self.assertEqual(receiver.session.state, "disarmed")
             self.assertEqual(events[-1], "stop")
+
+            # The real Mac transport worker runs independently from Tk.
+            # Keep the ROS sensors moving while withholding the GUI proof.
+            start = subprocess.Popen
+            with patch("lidar_robot.manual_link.subprocess.Popen", side_effect=lambda _, **options: start(
+                [sys.executable, str(script), "--relay"], env={**os.environ, "HOME": directory.name}, **options,
+            )):
+                ui = ManualLink("fixture")
+                pump(0.5, ui=ui)
+                self.assertTrue(ui.connected, ui.reason)
+                ui.request("arm")
+                pump(0.35, ui=ui)
+                self.assertEqual(receiver.session.state, "enabled")
+                pump(0.30, key="w", ui=ui)
+                self.assertEqual(commands[-1][1:], (0.05, 0.0))
+                pump(0.25)
+                self.assertIn("Mac GUI event-loop", receiver.note)
+                self.assertEqual(receiver.session.state, "disarmed")
+                self.assertTrue(ui.connected)
+                pump(0.25, key="w", ui=ui)
+                self.assertEqual(receiver.session.state, "disarmed")
+                ui.request("operator_disconnect")
+                pump(0.20)
+                self.assertTrue(ui.closed)
+                self.assertIn("disconnected", ui.reason)
+                self.assertIn("Operator disconnected", receiver.note)
 
             connect()
             pump(0.25)

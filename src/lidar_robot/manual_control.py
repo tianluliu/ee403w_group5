@@ -6,9 +6,18 @@ from pathlib import Path
 
 DEADMAN_S = 0.15
 TICK_S = 0.025
-CHALLENGE_S = 0.05
+CHALLENGE_S = 0.025
+GUI_PROOF_S = 0.075
 SPEEDS = ((0.025, 0.05), (0.020, 0.04), (0.08, 0.4))
 KEYS = {"w": (0, 1), "s": (1, -1), "a": (2, 1), "d": (2, -1)}
+STOP_REASONS = {
+    "stop": "Operator STOP",
+    "focus_loss": "GUI focus lost",
+    "operator_disconnect": "Operator disconnected",
+    "gui_closed": "GUI closed",
+    "gui_deadline": "Mac GUI event-loop deadline missed",
+    "ssh_deadline": "Mac did not receive an SSH challenge before deadline",
+}
 SOCKET_PATH = Path.home() / ".ee403w-manual" / "control.sock"
 
 
@@ -26,12 +35,15 @@ def velocity(key, level):
 
 class ManualSession:
     def __init__(self):
-        self.tokens = deque(maxlen=4)
+        self.tokens = deque(maxlen=8)
         self.sequence = 0
         self.used = 0
         self.state = "disarmed"
         self.intent = (0.0, 0.0)
         self.last = None
+        self.deadline = -math.inf
+        self.rejection = ""
+        self.challenge_age_ms = None
         self.previous_axis = None
         self.last_motion = -math.inf
 
@@ -41,7 +53,7 @@ class ManualSession:
         return self.sequence
 
     def expired(self, now):
-        return self.last is None or now - self.last >= DEADMAN_S
+        return now >= self.deadline
 
     def stop(self):
         # Consume every pre-STOP challenge. A new operator gesture needs a new token.
@@ -49,27 +61,45 @@ class ManualSession:
         self.state = "disarmed"
         self.intent = (0.0, 0.0)
         self.last = None
+        self.deadline = -math.inf
 
     def receive(self, message, now):
-        if message == {"event": "stop"}:
-            return "stop"
-        if message == {"event": "idle"}:
-            self.intent = (0.0, 0.0)
-            self.used = self.sequence
-            return None
-        if not isinstance(message, dict) or message.keys() != {"token", "key", "level", "arm"}:
-            raise ValueError("invalid message")
+        if not isinstance(message, dict):
+            raise ValueError("manual frame must be an object")
+        if message.keys() == {"event"} and type(message["event"]) is str:
+            event = message["event"]
+            if event in STOP_REASONS:
+                return event
+            if event == "idle":
+                self.intent = (0.0, 0.0)
+                self.used = self.sequence
+                return None
+        if message.keys() != {"token", "key", "level", "arm", "gui_age_ms"}:
+            raise ValueError("unexpected manual message fields")
         cmd = velocity(message["key"], message["level"])
-        token = message["token"]
-        arm = message["arm"]
-        if type(token) is not int or type(arm) is not bool or (arm and any(cmd)):
-            raise ValueError("invalid authorization")
-        if token <= self.used or not any(
-            token == sent and 0 <= now - issued < DEADMAN_S for sent, issued in self.tokens
-        ):
+        token, arm, gui_age = message["token"], message["arm"], message["gui_age_ms"]
+        if (type(token) is not int or token <= 0 or type(arm) is not bool
+                or type(gui_age) is not int or not 0 <= gui_age < GUI_PROOF_S * 1000
+                or (arm and any(cmd))):
+            raise ValueError("invalid manual token, authorization or GUI age")
+        if token <= self.used:
+            self.rejection = "duplicate, out-of-order or invalidated challenge"
             return None
+        issued = next((stamp for seq, stamp in self.tokens if seq == token), None)
+        if issued is None:
+            self.rejection = "unknown challenge" if token > self.sequence else "challenge aged out"
+            return None
+        # The challenge provides a Pi clock bound on work in flight. Charge
+        # the sender's GUI proof age as well, without synchronizing clocks.
+        deadline = issued + DEADMAN_S - gui_age / 1000
+        self.challenge_age_ms = round((now - issued) * 1000, 1)
+        if now >= deadline:
+            self.rejection = f"expired challenge ({self.challenge_age_ms} ms round trip, {gui_age} ms GUI proof age)"
+            return None
+        self.rejection = ""
         self.used = token
         self.last = now
+        self.deadline = deadline
         if arm and self.state == "disarmed":
             return "prepare"
         if self.state == "enabled":
