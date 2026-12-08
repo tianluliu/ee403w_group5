@@ -4,6 +4,191 @@ Keep motor power disconnected through transfer, build, tests, and preview.
 The checked-in TOML disables motors. The existing Uno firmware can stay
 flashed if it reports `uno-1.1`, capability `03`.
 
+## Recovery follow-up for the v5 hardware campaign
+
+The recorded first frontier succeeded with zero base faults. At the
+second frontier, sustained forward slowdown held the base at zero
+electrical duty while Nav2 continued requesting motion. It then failed
+its existing progress check. The bag contains no reverse command before
+the 19 ms recovery abort. Odometry stayed stationary and the lease
+remained live until the confirmed STOP/DISARM. The bag lacks scan and
+TF, so the exact failed clearance condition and obstacle position
+cannot be reconstructed.
+
+The installed profile uses axle extents −0.06/+0.26 m, ±0.19 m laterally,
+a 0.02 m margin, 0.10 m adopted translation stopping bounds, and
+0.80 rad adopted stopping bounds in each turn direction. The recovery
+and governed-curve costmap checks use that approved profile. They do
+not substitute the smaller synthetic test fixture bounds.
+
+### Behavior and diagnostics
+
+- Recovery reports scan/TF stamps and categorized reasons on
+  `/physical/recovery`. The scan, transformed returns, swept checks
+  and measured motion progress use the same axle TF pose. Existing
+  maximum scan and TF ages remain 300 ms and 150 ms. Lost sensor
+  state can hold zero for up to 0.6 s per continuous outage within
+  the original action limit. Movement waits for a fresh clearance
+  snapshot and measured stationarity after the hold.
+- Initial selection holds zero for at least 150 ms and requires a
+  newer scan before the first move. An obstruction during this
+  precheck allows one reselection, including a shorter 0.10 or 0.05 m
+  retreat or signed turn if the envelopes permit it. A new obstruction
+  after motion starts stops that maneuver. Reverse at 0.025 m/s remains
+  feasible at the existing 80% reverse slowdown. A rotation whose
+  sweep encounters the turn SlowZone is excluded because its
+  0.08 rad/s ordinary-duty start is unverified.
+- After a geometric rejection and confirmed STOP/DISARM, the explorer
+  can spend up to 12 s validating an alternate frontier departure.
+  A route sharing the failed first 0.30 m departure direction is
+  suppressed. Sensor and authorization failures do not enter this
+  alternate-path flow. A second blocked departure without sufficient
+  translation, no alternative, or the deadline ends in TRAPPED.
+- RPP checks its original arc. The governor now additionally checks
+  a modified translating arc over two seconds on the fresh local
+  costmap, including the padded footprint and bounded stopping
+  translation and yaw. Lethal and unknown cells, a missing or stale
+  grid, and invalid odometry hold zero. This may rule out tight curves
+  even when a straight departure fits. The independent Collision
+  Monitor still gates every command after the governor.
+  `/physical/curve_guard` reports each change in check outcome.
+
+### Verification
+
+The Mac unit suite passed 499 tests. Ubuntu ARM64 Jazzy passed all
+499 unit and 18 integration tests. The real Collision Monitor and
+Navigator fixture also passed with the supplied Pi geometry profile.
+An additional ROS smoke check with that profile verified that the curve
+guard admits a clear arc, stops for lethal or unknown cells in the
+stopping sweep, and returns to a clear arc after clearance is restored.
+
+Two full axle-stress baseline missions used the accepted simulator
+`40f4990`, drivetrain speed caps and simulated sensor timing.
+They retained the simulator's own recovery adapter. The new physical
+recovery and governor were exercised in the focused ROS tests.
+
+| Mission | Independent coverage | Contacts | Wall error p95 | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| Corner, seed 4 | 99.84% | 0 | 5.96 cm | Complete, stationary |
+| Narrow corridor, seed 3 | 100% | 0 | 8.22 cm | Complete, stationary |
+
+The first corridor launch stopped before recording a mission because
+DDS had not resolved the simulated sensor publisher names. The rerun
+passed the original publisher check. Logs, results and the recorded
+command/odometry analysis are in the Mac `feedback-v5/recovery-review`
+folder.
+
+### Incremental Pi update
+
+Stop the old launch and disconnect motor power. On the Mac:
+
+```bash
+cd ~/Documents/ee403w_physical_integration
+git bundle create ~/ee403w-recovery-v5.bundle 46b6d55..codex/physical-robot-integration
+scp ~/ee403w-recovery-v5.bundle robot@lidarbot.local:~/
+```
+
+On the Pi, preserve the local code edits before fast-forwarding. The
+launch option below replaces the local 3-second decision-period edit,
+and the committed diagnostic fixture includes the 5-second observation
+window. Leave local TOMLs and the approved geometry file in place.
+
+```bash
+cd ~/ee403w_hardware_feedback
+git status --short
+git diff HEAD > "$HOME/ee403w-pi-before-recovery.patch"
+git stash push -m "Pi local changes before v5 recovery update" -- \
+  ros2_ws/src/robot_explorer/robot_explorer/explorer_node.py \
+  ros2_ws/src/robot_bringup/launch/physical_explore.launch.py \
+  tests/ros2_integration/test_tf_diagnostics.py
+git bundle verify "$HOME/ee403w-recovery-v5.bundle"
+git fetch "$HOME/ee403w-recovery-v5.bundle" refs/heads/codex/physical-robot-integration
+git merge --ff-only FETCH_HEAD
+```
+
+The changes are Python source and use the existing v5 symlink install.
+Keep any unrelated Pi edits separately. In each Pi terminal:
+
+```bash
+cd ~/ee403w_hardware_feedback
+source /opt/ros/jazzy/setup.bash
+source ros2_ws/install/setup.bash
+export LIDAR_ROBOT_ROOT="$PWD" PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+export ROS_DOMAIN_ID=83 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+export RUN="$HOME/rover-runs/physical-feedback-05-recovery-01"
+export EE403W_VALIDATED_GEOMETRY_FILE="$HOME/.config/ee403w/validated-geometry-v5.json"
+mkdir -p "$RUN"
+```
+
+With power disconnected, run the normal suite and the installed-profile
+variant of the real Collision Monitor/Navigator test:
+
+```bash
+git rev-parse HEAD | tee "$RUN/commit.txt"
+./scripts/test.sh all
+EE403W_RECOVERY_TEST_PROFILE="$EE403W_VALIDATED_GEOMETRY_FILE" \
+  python3 -m unittest discover -s tests/ros2_integration -p test_physical_collision_monitor.py -v
+```
+
+### Consolidated supervised acceptance
+
+Reuse the ten passing calibration receipts and the approved v5 profile
+when the chassis, controller, surface and loading are unchanged. This
+update adds holds and selection checks. It does not change wheel
+feedback, its peak requests, the watchdog settings, firmware or the
+adopted envelopes. Before powered operation, use a motor-disabled launch to check the
+scan, odometry and local costmap:
+
+```bash
+EE403W_WHEEL_FEEDBACK=1 ros2 launch robot_bringup physical_explore.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-preview.toml" \
+  enable_motion:=false autonomous:=false 2>&1 | tee "$RUN/preview.log"
+```
+
+Stop that launch before starting the powered stack. Start the lean
+recorder in a separate Pi terminal:
+
+```bash
+ros2 bag record -o "$RUN/acceptance" --topics \
+  /scan /tf /tf_static /odom /local_costmap/costmap /plan \
+  /cmd_vel_nav /cmd_vel_smoothed_raw /cmd_vel_smoothed /cmd_vel \
+  /collision_monitor_state /physical/recovery /physical/curve_guard \
+  /physical/encoders /physical/base_fault /rosout
+```
+
+With explicit authorization and a second operator at the physical
+disconnect, launch a short supervised mission with the Pi's observed
+decision cadence:
+
+```bash
+EE403W_WHEEL_FEEDBACK=1 ros2 launch robot_bringup physical_explore.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
+  enable_motion:=true manual_slam_validated:=true autonomous:=true \
+  decision_period_s:=3.0 2>&1 | tee "$RUN/autonomous.log"
+```
+
+1. In a clear aisle, confirm ordinary exploration, a curved departure
+   with local costmap clearance, and a completed frontier with DISARM.
+2. In a supervised corner, use a visible soft obstacle to exercise
+   forward slowdown. Leave space for one clear retreat and an alternate
+   aisle. Require a stationary hold, then a fresh-snapshot reverse,
+   shorter retreat or signed turn and a replan. If the selected sweep
+   is blocked before motion, verify zero during reselection. Require the
+   next goal to advance or complete.
+3. With the rover already stopped, arrange a scene with blocked rear
+   and turn envelopes and no alternate aisle. Verify TRAPPED and
+   confirmed STOP/DISARM with no redispatch. Keep the operator outside
+   the swept footprint throughout. Do not intentionally interrupt
+   scanner or TF during powered operation.
+
+For contact, unexpected motion or uncertainty, use STOP and the
+independent physical disconnect. Keep the stationary tail in the bag.
+
+```bash
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```
+
 ## v5 curved-navigation candidate
 
 The v4 diagnostic run reached the first frontier and revoked motion

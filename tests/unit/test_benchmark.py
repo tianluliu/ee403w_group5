@@ -83,7 +83,8 @@ class SupervisorObservationTests(unittest.TestCase):
                     "_on_revocation_stop", "_fail_latched_goal", "_on_physical_base_fault",
                     "_cancel_faulted_goal", "_on_fault_stop", "_on_nav_goal_response", "_on_nav_result",
                     "_publish_goal_keepalive", "_end_navigation", "_finish_nav_result", "_physical_timing_event",
-                    "_cleanup_suppressed", "_is_suppressed", "_escape_pose", "_enter_trapped"}
+                    "_cleanup_suppressed", "_is_suppressed", "_escape_pose", "_enter_trapped",
+                    "_alternative_after_stop", "_path_points"}
         cls.body = [n for n in cls.body if isinstance(n, ast.Assign)
                     or isinstance(n, ast.FunctionDef) and n.name in selected]
         cls.bases = []
@@ -92,8 +93,9 @@ class SupervisorObservationTests(unittest.TestCase):
         ast.fix_missing_locations(module)
         import math
         from lidar_robot.exploration import clear_frontier_start
-        from lidar_robot.recovery_geometry import meaningful_displacement
-        namespace = {"meaningful_displacement": meaningful_displacement, "time": time, "math": math, "Bool": SimpleNamespace,
+        from lidar_robot.recovery_geometry import departure_heading, meaningful_displacement
+        namespace = {"meaningful_displacement": meaningful_displacement, "departure_heading": departure_heading,
+                     "Time": SimpleNamespace, "stamp_ns": lambda stamp: stamp, "time": time, "math": math, "Bool": SimpleNamespace,
                      "clear_frontier_start": clear_frontier_start,
                      "Trigger": SimpleNamespace(Request=SimpleNamespace), "String": SimpleNamespace,
                      "GoalStatus": SimpleNamespace(STATUS_SUCCEEDED=4),
@@ -116,6 +118,8 @@ class SupervisorObservationTests(unittest.TestCase):
         node._readiness_topic = ""
         node._escape_odom = None
         node._escape_start = None
+        node._failed_path = node._recovery_rejection = None
+        node._alternate = node._alternate_from = None
         node._physical_snapshot = None
         node._readiness_wait_started = None
         node._revoke_client = Mock()
@@ -139,6 +143,35 @@ class SupervisorObservationTests(unittest.TestCase):
         node._state = 'SEARCHING'
         node._complete_pub = Mock()
         return node
+
+    def test_only_distinct_alternate_departure_can_resume_after_geometric_rejection(self):
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+
+        node = self.node()
+        node._recovery_rejection = "swept_obstruction"
+        node._failed_path = [(0, 0), (0.4, 0), (0.8, 0)]
+        node._tf_buffer = Mock()
+        node._tf_buffer.lookup_transform.return_value = NS(
+            header=NS(stamp=990_000_000), transform=NS(translation=NS(x=0, y=0)))
+        self.assertTrue(node._alternative_after_stop((0, 0, 0)))
+        def response(endpoint):
+            points = [(0, 0), endpoint]
+            path = NS(poses=[NS(pose=NS(position=NS(x=x, y=y))) for x, y in points])
+            future = Mock()
+            future.result.return_value = NS(status=4, result=NS(path=path))
+            return future
+
+        node._prepare_client = Mock()
+        node._prepare_validated_goal = Mock()
+        node._on_path_result(response((0.6, 0.03)))
+        node._prepare_validated_goal.assert_not_called()
+        self.assertIsNotNone(node._alternate)
+        node._on_path_result(response((0.0, 0.6)))
+        node._prepare_validated_goal.assert_called_once()
+        self.assertFalse(node._alternative_after_stop((0.01, 0.01, 0.4)))
+        node._recovery_rejection = "stale_scan"
+        self.assertFalse(node._alternative_after_stop((0.2, 0, 0)))
 
     def test_suppressed_circular_goal_falls_back_without_hiding_unresolved_frontiers(self):
         from unittest.mock import Mock, patch

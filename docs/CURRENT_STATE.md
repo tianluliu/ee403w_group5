@@ -37,7 +37,12 @@ confirmed STOP/DISARM. On the next goal, the inside wheel stalled in a
 forward curve despite healthy serial and lease telemetry. The v5
 candidate limits translation curvature before Collision Monitor and
 holds zero when a safety-reduced command is no longer feasible.
-The two mirrored loaded curves and the v5 profile review remain open.
+Both v5 mirrored loaded curves passed. The next physical autonomous
+run reached its first frontier without a base fault and then held at
+a forward slowdown. Its recovery was aborted before a reverse command.
+The follow-up candidate adds bounded stationary sensor reacquisition,
+one pre-motion reselection, distinct alternate-route validation and
+a local-costmap sweep for changed arcs. Physical retesting is pending.
 See [PHYSICAL_DEPLOYMENT.md](../PHYSICAL_DEPLOYMENT.md).
 
 ## Executive summary

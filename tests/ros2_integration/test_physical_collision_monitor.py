@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,6 +14,9 @@ from xml.etree import ElementTree
 
 try:
     from lidar_robot.validated_geometry import CHECKS, ValidatedGeometry
+    from lidar_robot.config import load_config
+    from lidar_robot.kinematics import Twist
+    from lidar_robot.wheel_feedback import WheelFeedback
     import rclpy
     from action_msgs.msg import GoalStatus
     from ament_index_python.packages import PackageNotFoundError, get_package_prefix, get_package_share_directory
@@ -153,6 +157,7 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         tf_pub.publish(TFMessage(transforms=[identity, world]))
         dynamic_tf = node.create_publisher(TFMessage, "tf", 10)
         pose = [0.0, 0.0, 0.0]
+        tf_enabled = True
 
         body = tomllib.loads((root / "config/robot.toml").read_text())["body"]
         pad = body["footprint_padding_m"]
@@ -183,7 +188,8 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
             axle.transform.rotation.z = math.sin(pose[2] / 2)
             axle.transform.rotation.w = math.cos(pose[2] / 2)
             # The scan precedes the newest odom TF and is bracketed by TF.
-            dynamic_tf.publish(TFMessage(transforms=[axle]))
+            if tf_enabled:
+                dynamic_tf.publish(TFMessage(transforms=[axle]))
             footprint.header.stamp = stamp
             footprint_pub.publish(footprint)
             scan = LaserScan(angle_min=angle, angle_max=angle + increment * (len(ranges) - 1),
@@ -196,11 +202,13 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
             return scan.header, axle.header.stamp
 
         def check_obstacle(ranges, angle, drive, turn, expected, zone=None, *,
-                           publish_scan=True, frame="base_link", fixture_executor=None):
+                           publish_scan=True, frame="base_link", fixture_executor=None,
+                           stable_period=0.0):
             stop_polygons.clear()
             commands.clear()
             states.clear()
             deadline = time.monotonic() + 5
+            matched_at = None
             while time.monotonic() < deadline:
                 header, _ = publish_obstacle(ranges, angle, publish_scan=publish_scan, frame=frame)
                 cmd = TwistStamped(header=header)
@@ -217,9 +225,14 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
                     and math.isclose(msg.twist.angular.z, expected[1], abs_tol=1e-6)
                     for msg in commands[-2:]
                 ) and (stop_polygons or not publish_scan or frame != "base_link") and (zone is None or states and states[-1].polygon_name == zone):
-                    if stop_polygons:
-                        return [(point.x, point.y) for point in stop_polygons[-1].polygon.points]
-                    return None
+                    if matched_at is None:
+                        matched_at = time.monotonic()
+                    if time.monotonic() - matched_at >= stable_period:
+                        if stop_polygons:
+                            return [(point.x, point.y) for point in stop_polygons[-1].polygon.points]
+                        return None
+                else:
+                    matched_at = None
             log.seek(0)
             self.fail(f"Expected {zone} with velocity {expected}, got {commands[-2:]}\n{log.read()}")
 
@@ -248,7 +261,11 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
             check_obstacle([0.60], math.pi / 2, 0.0, turn, (0.0, turn))
         check_obstacle([0.37], math.pi / 2, 0.05, 0.35, (0.0, 0.0), stop)
 
-        check_obstacle([0.55], 0.0, 0.05, 0.0, (0.01, 0.0), slow)
+        check_obstacle([0.55], 0.0, 0.05, 0.0, (0.01, 0.0), slow, stable_period=3.0)
+        drive = WheelFeedback(load_config(root / "config/robot.toml"))
+        self.assertGreater(len(commands), 30)
+        self.assertTrue(all(drive.operating_command(Twist(msg.twist.linear.x, msg.twist.angular.z)) == Twist()
+                            for msg in commands[-30:]))
         check_obstacle([0.55], 0.0, -0.04, 0.0, (-0.04, 0.0))
         check_obstacle([0.55], math.pi, -0.025, 0.0, (-0.020, 0.0), reverse_slow)
         # Jazzy publishes polygon state on transitions. Observe normal reverse
@@ -328,7 +345,8 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         odom_pub = node.create_publisher(Odometry, "odom", 1)
         lease_pub = node.create_publisher(String, "autonomous_keepalive", 1)
         base_pub = node.create_publisher(String, "encoders", 1)
-        upstream, smoothed = [], []
+        upstream, smoothed, recovery_events = [], [], []
+        node.create_subscription(String, "/physical/recovery", lambda m: recovery_events.append(json.loads(m.data)), 10)
         node.create_subscription(TwistStamped, "cmd_vel_nav", upstream.append, 10)
         node.create_subscription(TwistStamped, "cmd_vel_smoothed", smoothed.append, 10)
 
@@ -435,7 +453,8 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
                             evidence="synthetic integration fixture", deployment_approved=True)
         profile_data.update(dict.fromkeys(CHECKS, True))
         profile = Path(work.name) / "geometry.json"
-        profile.write_text(json.dumps(profile_data))
+        supplied_profile = os.environ.get("EE403W_RECOVERY_TEST_PROFILE")
+        profile.write_text(Path(supplied_profile).read_text() if supplied_profile else json.dumps(profile_data))
         import yaml
         monitor_config = yaml.safe_load(config)["collision_monitor"]
         hard = monitor_config["ros__parameters"]["VelocityPolygonHardStop"]
@@ -458,9 +477,11 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         self.addCleanup(backup.close)
         executor.add_node(backup)
 
-        # This return is inside the generated forward stop (0.54 m) and
-        # outside the generated reverse stop (0.52 m) for this fixture.
-        scene = [(0.53, 0.0)]
+        # Use a return inside the generated forward stop but outside
+        # the reverse stop, including when exercising the installed profile.
+        forward_face = max(x for x, _ in json.loads(polygons["forward"]))
+        reverse_face = max(x for x, _ in json.loads(polygons["backward"]))
+        scene = [((forward_face + reverse_face) / 2, 0.0)]
         pump(0.0, lambda: bool(backup._clearance_points(time.monotonic())))
         forward_pub = node.create_publisher(TwistStamped, "cmd_vel_nav", 1)
 
@@ -498,6 +519,39 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
             pump(math.pi, lambda: commands and commands[-1].twist.linear.x < 0, min_cycles=3)
         pose[0] = -0.101
         pump(math.pi, lambda: result.done() and commands[-1].twist.linear.x == 0.0)
+        self.assertEqual(result.result().status, GoalStatus.STATUS_SUCCEEDED)
+        pose[0] = 0.0
+
+        # A new obstacle between selection and the first motion sample
+        # invalidates 0.15 m but leaves a shorter retreat available.
+        scene = [(-0.72, 0.0)]
+        selected = start_backup(math.pi)
+        pump(math.pi, lambda: backup._action is not None and backup._action[1] is not None)
+        self.assertAlmostEqual(backup._action[1].limits.distance_m, 0.15)
+        scene = [(-0.575, 0.0)]
+        pump(math.pi, lambda: any(e["event"] == "reselecting" for e in recovery_events))
+        self.assertAlmostEqual(backup._action[1].limits.distance_m, 0.10)
+        self.assertTrue(upstream and all(cmd.twist.linear.x == 0.0 for cmd in upstream))
+        result = selected.get_result_async()
+        cancel = selected.cancel_goal_async()
+        pump(math.pi, lambda: cancel.done() and result.done())
+        self.assertEqual(result.result().status, GoalStatus.STATUS_CANCELED)
+
+        scene = [(0.8, 0.0)]
+        held = start_backup(math.pi)
+        pump(math.pi, lambda: upstream and upstream[-1].twist.linear.x < 0)
+        tf_enabled = False
+        recovery_events.clear()
+        pump(math.pi, lambda: any(e["event"] == "stationary_reacquire" and
+                                 e["reason"] in ("scan_tf_unavailable", "stale_tf") for e in recovery_events)
+             and upstream[-1].twist.linear.x == 0.0)
+        self.assertFalse(held.get_result_async().done())
+        tf_enabled = True
+        pump(math.pi, lambda: any(e["event"] == "reacquired" for e in recovery_events)
+             and upstream[-1].twist.linear.x < 0)
+        result = held.get_result_async()
+        pose[0] = -0.151
+        pump(math.pi, lambda: result.done() and upstream[-1].twist.linear.x == 0.0)
         self.assertEqual(result.result().status, GoalStatus.STATUS_SUCCEEDED)
         pose[0] = 0.0
 

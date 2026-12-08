@@ -146,12 +146,17 @@ def navigation_actions(context):
         "footprint": json.dumps(profile.footprint if profile else cfg.body.footprint),
         "footprint_padding": str(profile.envelope.margin if profile else cfg.body.footprint_padding_m),
     }
-    stop_polygons = {}
+    stop_polygons, turn_slow = {}, {}
     if profile:
         import yaml
         config = yaml.safe_load(source_file.read_text())
         stop = config["collision_monitor"]["ros__parameters"]["VelocityPolygonHardStop"]
         stop_polygons = profile.hard_stop_polygons(stop)
+        if feedback:
+            slow = config["collision_monitor"]["ros__parameters"]["VelocityPolygonSlow"]
+            for kind in ("left", "right"):
+                xs, ys = zip(*json.loads(slow[f"rotate_{kind}"]["points"]))
+                turn_slow[kind] = json.dumps([min(xs), max(xs), min(ys), max(ys), 0.0])
         for direction, points in stop_polygons.items():
             rewrites[f"collision_monitor.ros__parameters.VelocityPolygonHardStop.{direction}.points"] = points
         rewrites.update({
@@ -169,11 +174,12 @@ def navigation_actions(context):
                        config_path=path, enable_motion=LaunchConfiguration("enable_motion"))]
     tree_path = None
     if backup:
-        tree_path, backup_actions = physical_backup_actions(profile_path, stop_polygons=stop_polygons)
+        tree_path, backup_actions = physical_backup_actions(profile_path, stop_polygons=stop_polygons, turn_slow=turn_slow)
         actions.extend(backup_actions)
     if feedback:
         governor = Node(package="robot_base_bridge", executable="physical_twist_governor",
-                        parameters=[{"track_width_m": cfg.drivetrain.track_width_m}])
+                        parameters=[{"track_width_m": cfg.drivetrain.track_width_m,
+                                     "geometry_profile": str(Path(profile_path).resolve()) if profile else ""}])
         actions.extend([
             RegisterEventHandler(OnProcessExit(target_action=governor, on_exit=[
                 EmitEvent(event=Shutdown(reason="physical twist governor exited")),
@@ -225,7 +231,7 @@ def rewrite_backup_tree(tree, *, geometry_aware=False):
         rate.set("hz", "2.0")
 
 
-def physical_backup_actions(profile_path="", *, stop_polygons=None):
+def physical_backup_actions(profile_path="", *, stop_polygons=None, turn_slow=None):
     from ament_index_python.packages import get_package_share_directory
     source = (Path(get_package_share_directory("nav2_bt_navigator")) / "behavior_trees"
               / "navigate_to_pose_w_replanning_and_recovery.xml")
@@ -243,6 +249,8 @@ def physical_backup_actions(profile_path="", *, stop_polygons=None):
         parameters["geometry_profile"] = str(Path(profile_path).resolve())
         for direction, points in stop_polygons.items():
             parameters[f"hard_stop_{direction}"] = points
+        for kind, bounds in (turn_slow or {}).items():
+            parameters[f"slow_rotate_{kind}"] = bounds
     backup = Node(package="robot_base_bridge", executable="physical_backup_node",
                   output="screen", parameters=[parameters])
     return str(output), [

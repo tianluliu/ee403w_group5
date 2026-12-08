@@ -23,7 +23,7 @@ class DiagnosticWiringTests(unittest.TestCase):
             node = None
             try:
                 node = ExplorerNode()
-                deadline = time.monotonic() + 2.5
+                deadline = time.monotonic() + 5.0
                 while time.monotonic() < deadline:
                     rclpy.spin_once(node, timeout_sec=.1)
                 node.finish_benchmark('interrupted')

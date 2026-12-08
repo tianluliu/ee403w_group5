@@ -54,7 +54,8 @@ class PhysicalRetreatTests(unittest.TestCase):
             handle = SimpleNamespace(is_cancel_requested=cancel, publish_feedback=Mock())
             finished = Mock()
             finished.done.return_value = False
-            node = SimpleNamespace(_selected=None, _action=(handle, retreat, "lease", finished),
+            node = SimpleNamespace(_selected=None, _geometry=None, _motion_sent=False, _started=0,
+                                   _limits_for_goal=retreat.limits, _report=Mock(), _action=(handle, retreat, "lease", finished),
                                    _lease=("lease", lease_at), _base_status_at=now, _fault=False,
                                    BASE_STATUS_MAX_AGE_S=1.5, _pose=Mock(return_value=pose),
                                    _publish_velocity=Mock(), _result=Mock())

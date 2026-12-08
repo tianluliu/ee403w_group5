@@ -1,6 +1,7 @@
 """Physical exploration with separately gated powered autonomous operation."""
 
 import json
+import math
 from dataclasses import astuple
 
 from launch import LaunchDescription
@@ -32,7 +33,10 @@ def _exploration_actions(context):
     parameters = {"autonomous": autonomous, "clearance_m": envelope.clearance_radius,
                   "axle_frontier_geometry": json.dumps(astuple(envelope)), "use_sim_time": False}
     if autonomous:
-        parameters.update(decision_period_s=0.5, persistence_checks=2, settle_time_s=0.5,
+        decision = float(LaunchConfiguration("decision_period_s").perform(context))
+        if not math.isfinite(decision) or decision <= 0:
+            raise ValueError("decision_period_s must be positive and finite")
+        parameters.update(decision_period_s=decision, persistence_checks=2, settle_time_s=0.5,
                           failure_suppression_s=9.0,
                           prepare_motion_service="/physical_base/prepare_autonomous_motion",
                           stop_motion_service="/physical_base/stop",
@@ -61,6 +65,7 @@ def generate_launch_description():
     return LaunchDescription([
         config_argument(), motion_argument(),
         DeclareLaunchArgument("manual_slam_validated", default_value="false", choices=["false", "true"]),
+        DeclareLaunchArgument("decision_period_s", default_value="0.5"),
         DeclareLaunchArgument("autonomous", default_value="false", choices=["false", "true"]),
         OpaqueFunction(function=_exploration_actions),
     ])

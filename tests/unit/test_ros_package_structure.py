@@ -437,7 +437,8 @@ class SafetyBoundaryTests(unittest.TestCase):
                         if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
                         and call.func.attr == "create_publisher"
                     ]
-                    self.assertEqual(publishers, ["self.create_publisher(TwistStamped, 'cmd_vel_nav', 1)"])
+                    self.assertEqual(publishers, ["self.create_publisher(TwistStamped, 'cmd_vel_nav', 1)",
+                                                  "self.create_publisher(String, '/physical/recovery', 10)"])
                     tokens = [token for token in tokens if token not in {
                         "cmd_vel_nav", "TwistStamped", "geometry_msgs.msg.TwistStamped",
                         "Physical BackUp started through cmd_vel_nav",
@@ -449,7 +450,8 @@ class SafetyBoundaryTests(unittest.TestCase):
                         if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
                         and call.func.attr == "create_publisher"
                     ]
-                    self.assertEqual(publishers, ["self.create_publisher(TwistStamped, 'cmd_vel_smoothed', 1)"])
+                    self.assertCountEqual(publishers, ["self.create_publisher(TwistStamped, 'cmd_vel_smoothed', 1)",
+                                                       "self.create_publisher(String, '/physical/curve_guard', 10)"])
                     tokens = [token for token in tokens if token not in {
                         "cmd_vel_smoothed", "cmd_vel_smoothed_raw", "Twist", "TwistStamped",
                         "geometry_msgs.msg.TwistStamped", "lidar_robot.wheel_feedback.Twist",
@@ -644,6 +646,7 @@ class SafetyBoundaryTests(unittest.TestCase):
 class PhysicalExploreLaunchTests(unittest.TestCase):
     def launch(self, args, config):
         import json
+        import math
         from dataclasses import astuple
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -654,11 +657,11 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         tree = ast.parse(filename.read_text())
         tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
         namespace = {
-            "json": json, "astuple": astuple, "AxleEnvelope": AxleEnvelope,
+            "json": json, "math": math, "astuple": astuple, "AxleEnvelope": AxleEnvelope,
             "ValidatedGeometry": Mock(),
             "FEEDBACK_PROFILE": "wheel-feedback-v5",
             "os": SimpleNamespace(environ={}),
-            "LaunchConfiguration": lambda name: SimpleNamespace(perform=lambda _: args[name]),
+            "LaunchConfiguration": lambda name: SimpleNamespace(perform=lambda _: args.get(name, "0.5")),
             "physical_config": Mock(side_effect=lambda _, motion: (
                 self.validate_motion(config, motion), config)),
             "include": Mock(),

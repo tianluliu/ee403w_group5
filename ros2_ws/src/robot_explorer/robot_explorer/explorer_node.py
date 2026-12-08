@@ -38,7 +38,7 @@ from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rcl_interfaces.msg import Log
 from .tf_diagnostics import pose_fields, result_fields, stamp_ns, tf_snapshot
 from lidar_robot.benchmark import BenchmarkLog
-from lidar_robot.recovery_geometry import meaningful_displacement
+from lidar_robot.recovery_geometry import departure_heading, meaningful_displacement
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
@@ -239,6 +239,11 @@ class ExplorerNode(Node):
         self._revoke_client = None
         self._escape_odom = None
         self._escape_start = None
+        self._failed_path = None
+        self._recovery_rejection = None
+        self._goal_dispatch_ns = 0
+        self._alternate = None
+        self._alternate_from = None
         axle_geometry = self.declare_parameter("axle_frontier_geometry", "").value
         self._axle_frontier_geometry = AxleEnvelope(*json.loads(axle_geometry)) if axle_geometry else None
         if self._readiness_topic:
@@ -249,6 +254,8 @@ class ExplorerNode(Node):
             self._readiness_sub = self.create_subscription(
                 String, self._readiness_topic, self._on_physical_readiness, 1)
             self._evaluation_pub = self.create_publisher(String, "/physical/frontier_timing", 10)
+            self.create_subscription(String, "/physical/recovery", self._on_recovery_event, 10)
+            self.create_subscription(Path, "/plan", self._on_physical_plan, 1)
             self._escape_odom_sub = self.create_subscription(Odometry, "/odom", self._on_escape_odom, 1)
             self._base_fault_sub = self.create_subscription(
                 String, "/physical/base_fault", self._on_physical_base_fault, map_qos)
@@ -547,7 +554,48 @@ class ExplorerNode(Node):
                 return pose
         return None
 
+    def _on_physical_plan(self, msg):
+        if msg.header.frame_id == "map" and self._state == self.NAVIGATING:
+            self._failed_path = self._path_points(msg)
+
+    def _on_recovery_event(self, msg):
+        try:
+            event = json.loads(msg.data)
+        except ValueError:
+            return
+        if (isinstance(event, dict) and self._state in (self.NAVIGATING, self.REVOKING)
+                and event.get("event") == "rejected"
+                and isinstance(event.get("stamp_ns"), int) and event["stamp_ns"] >= self._goal_dispatch_ns):
+            self._recovery_rejection = event.get("reason")
+
+    @staticmethod
+    def _path_points(path):
+        return [(p.pose.position.x, p.pose.position.y) for p in path.poses]
+
+    def _alternative_after_stop(self, end):
+        if (self._recovery_rejection not in ("no_safe_maneuver", "swept_obstruction")
+                or end is None or not self._failed_path):
+            return False
+        if self._alternate_from and math.hypot(end[0] - self._alternate_from[0],
+                                              end[1] - self._alternate_from[1]) < 0.10:
+            return False
+        try:
+            t = self._tf_buffer.lookup_transform("map", "base_link", Time())
+        except Exception:
+            return False
+        if not 0 <= self.get_clock().now().nanoseconds - stamp_ns(t.header.stamp) < 500_000_000:
+            return False
+        axle = t.transform.translation.x, t.transform.translation.y
+        heading = departure_heading(self._failed_path, axle)
+        if heading is None:
+            return False
+        self._alternate = axle, heading, time.monotonic() + 12.0
+        self._alternate_from = end
+        self._fail_latched_goal("swept recovery blocked; check a different departure after confirmed DISARM")
+        return True
+
     def _enter_trapped(self, reason):
+        self._alternate = None
         self._latched_goal = None
         self._reset_candidate()
         self._set_state(self.TRAPPED, reason)
@@ -562,6 +610,7 @@ class ExplorerNode(Node):
         if self._state == self.PHYSICAL_FAULT:
             return
         self._lease_token = None
+        self._alternate = None
         self._set_state(self.PHYSICAL_FAULT, "base_fault")
         self.get_logger().error(f"PHYSICAL BASE FAULT - RESTART REQUIRED: {msg.data}")
         self._latched_goal = None
@@ -755,6 +804,9 @@ class ExplorerNode(Node):
         )
 
         if not usable:
+            if self._alternate:
+                self._enter_trapped("no alternate frontier after geometric recovery rejected")
+                return
             if clusters:
                 self._handle_no_usable_frontiers(len(clusters), known_count)
             else:
@@ -983,7 +1035,7 @@ class ExplorerNode(Node):
         )
 
     def _on_path_goal_response(self, future) -> None:
-        if self._state == self.PHYSICAL_FAULT:
+        if self._state in (self.PHYSICAL_FAULT, self.TRAPPED):
             return
         try:
             goal_handle = future.result()
@@ -1005,7 +1057,7 @@ class ExplorerNode(Node):
         )
 
     def _on_path_result(self, future) -> None:
-        if self._state == self.PHYSICAL_FAULT:
+        if self._state in (self.PHYSICAL_FAULT, self.TRAPPED):
             return
         try:
             wrapped = future.result()
@@ -1028,6 +1080,17 @@ class ExplorerNode(Node):
             )
             return
 
+        if self._alternate:
+            axle, failed_heading, deadline = self._alternate
+            heading = departure_heading(self._path_points(path), axle)
+            if time.monotonic() >= deadline:
+                self._enter_trapped("alternate path validation deadline expired")
+                return
+            if heading is None or abs(math.remainder(heading - failed_heading, math.tau)) < 0.60:
+                self._fail_latched_goal("alternate frontier shares the blocked departure")
+                return
+            self._alternate = None
+            self.get_logger().info("Accepted distinct alternate departure after confirmed DISARM")
         self.get_logger().info(
             f"Path validated with {len(path.poses)} poses"
         )
@@ -1081,6 +1144,8 @@ class ExplorerNode(Node):
         self._motion_request = (client, future, time.monotonic() + 2.0, done)
 
     def _poll_motion_request(self):
+        if self._alternate and time.monotonic() >= self._alternate[2]:
+            self._enter_trapped("no distinct alternate path before the stationary planning deadline")
         if self._motion_request is None:
             if self._state == self.WAITING_FOR_PHYSICAL_READY and not self._shutting_down:
                 self._advance_readiness_wait()
@@ -1194,6 +1259,9 @@ class ExplorerNode(Node):
                 return
         if self._readiness_topic:
             self._escape_start = self._escape_pose()
+            self._failed_path = None
+            self._recovery_rejection = None
+            self._goal_dispatch_ns = self.get_clock().now().nanoseconds
         try:
             future = self._nav_client.send_goal_async(request)
         except Exception:
@@ -1283,6 +1351,7 @@ class ExplorerNode(Node):
 
     def _finish_nav_result(self, wrapped):
         if wrapped.status == GoalStatus.STATUS_SUCCEEDED:
+            self._alternate_from = None
             if self._latched_goal is not None:
                 x = self._latched_goal.pose.position.x
                 y = self._latched_goal.pose.position.y
@@ -1302,6 +1371,8 @@ class ExplorerNode(Node):
 
         error_code = getattr(wrapped.result, "error_code", "unknown")
         if self._readiness_topic:
+            if error_code == BackUp.Result.COLLISION_AHEAD and self._alternative_after_stop(self._escape_pose()):
+                return
             if error_code in (BackUp.Result.COLLISION_AHEAD, BackUp.Result.TIMEOUT,
                               BackUp.Result.TF_ERROR, BackUp.Result.UNKNOWN):
                 self._enter_trapped(f"bounded physical recovery failed with code {error_code}")
@@ -1329,15 +1400,16 @@ class ExplorerNode(Node):
         if self._latched_goal is not None:
             x = self._latched_goal.pose.position.x
             y = self._latched_goal.pose.position.y
+            expires = time.monotonic() + self._failure_suppression_s
+            if self._alternate:
+                expires = max(expires, self._alternate[2])
 
-            self._observe("suppression", x=x, y=y,
-                          expires=time.monotonic() + self._failure_suppression_s)
+            self._observe("suppression", x=x, y=y, expires=expires)
             self._suppressed.append(
                 (
                     x,
                     y,
-                    time.monotonic()
-                    + self._failure_suppression_s,
+                    expires,
                 )
             )
 
