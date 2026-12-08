@@ -36,7 +36,8 @@ class CalibrationUtilitiesTests(unittest.TestCase):
         ]
         rows = [
             {"encoder_stamp_ns": t * 1_000_000,
-             "odometry": {"left_mps": 0.014, "right_mps": -0.013, "angular_rps": -0.077}}
+             "odometry": {"left_mps": 0.014, "right_mps": -0.013,
+                          "linear_mps": 0.0005, "angular_rps": -0.15 if t < 360 else -0.077}}
             for t in range(140, 991, 30)
         ]
 
@@ -45,6 +46,15 @@ class CalibrationUtilitiesTests(unittest.TestCase):
 
         result = CAL.verify_post_assist(drive, rows, 1_000_000_000, paired)
         self.assertEqual(result["ordinary_wire_duties"], [(43, -48)])
+        self.assertEqual(result["assist_peak_abs_angular_rad_s"], 0.15)
+        self.assertEqual(result["peak_abs_angular_rad_s_on_ordinary_duty"], 0.077)
+        self.assertEqual(result["paired_samples"], result["late_samples"])
+        for row in rows[16:22]:
+            row["odometry"]["right_mps"] = 0
+        with self.assertRaisesRegex(ValueError, "did not sustain motion"):
+            CAL.verify_post_assist(drive, rows, 1_000_000_000, paired)
+        for row in rows[16:22]:
+            row["odometry"]["right_mps"] = -0.013
         for row in rows[-4:]:
             row["odometry"]["right_mps"] = 0
         with self.assertRaisesRegex(ValueError, "did not sustain motion"):
@@ -79,6 +89,6 @@ class CalibrationUtilitiesTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.object(CAL, "command_pulse", side_effect=KeyboardInterrupt):
             path = Path(directory)
             with self.assertRaises(KeyboardInterrupt):
-                CAL.batch(path, ["turn:right:0.08"], 1.0, "wheel-feedback-v2", False)
+                CAL.batch(path, ["turn:right:0.08"], 1.0, "wheel-feedback-v3", False)
             self.assertEqual(len(list(path.glob("*/failure.json"))), 1)
             self.assertEqual(len(list(path.glob("*/result.json"))), 0)

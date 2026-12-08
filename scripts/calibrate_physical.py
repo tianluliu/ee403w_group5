@@ -17,12 +17,16 @@ from uuid import uuid4
 AXES = {"forward": ("linear_mps", 1), "reverse": ("linear_mps", -1),
         "left": ("angular_rps", 1), "right": ("angular_rps", -1)}
 TOP_SPEED = {"forward": 0.05, "reverse": 0.04, "left": 0.4, "right": 0.4}
+LOW_SPEED_TRIALS = (("ccw-low", "left", 0.08), ("cw-low", "right", 0.08),
+                    ("forward-low", "forward", 0.01), ("reverse-low", "reverse", 0.015))
 
 
 REQUIRED_TOPICS = {"/cmd_vel_nav", "/cmd_vel_smoothed", "/cmd_vel", "/physical/motion_trace",
                    "/physical/encoders", "/odom", "/scan"}
 BAG_TOPICS = REQUIRED_TOPICS | {"/tf", "/tf_static", "/collision_monitor_state", "/physical/base_fault"}
 UPSTREAM_GAP_NS = 150_000_000  # The deployed physical velocity smoother timeout.
+POST_ASSIST_SETTLE_NS = 150_000_000
+MAX_UNPAIRED_NS = 150_000_000
 
 
 
@@ -235,8 +239,9 @@ def pulse(bag, direction, *, speed=None, seconds=None):
     plateau_end = zero
     if speed is not None:
         settled = [t for t, _, x, w in final if sign * (x if key == "linear_mps" else w) >= speed - 1e-6]
-        if settled:
-            plateau_end = settled[-1]
+        if not settled:
+            raise ValueError("Final velocity never reached the requested calibration speed")
+        plateau_end = settled[-1]
     post_assist = verify_post_assist(drive, pulse_rows, plateau_end, paired_motion)
     after = [r for r in trace if r["encoder_stamp_ns"] >= zero]
     stopped = next((i for i in range(1, len(after) - 2)
@@ -248,7 +253,12 @@ def pulse(bag, direction, *, speed=None, seconds=None):
     if not prior:
         raise ValueError("Missing odometry at stop onset")
     initial = prior[-1]["odometry"]
-    tail = [row["odometry"] for row in after[:stopped + 3]]
+    tail_rows = after[:stopped + 3]
+    tail = [row["odometry"] for row in tail_rows]
+    motion_rows = pulse_rows + tail_rows
+    zero_ack = next((r["trace_stamp_ns"] for r in trace
+                     if r["trace_stamp_ns"] > drive[-1]["trace_stamp_ns"]
+                     and r.get("acknowledged_wire_duty") == [0, 0]), None)
     duties = [r for r in drive if r["trace_stamp_ns"] <= moving["encoder_stamp_ns"]]
     if not duties:
         raise ValueError("First motion precedes recorded duty acknowledgement")
@@ -276,8 +286,12 @@ def pulse(bag, direction, *, speed=None, seconds=None):
         "median_angular_rad_s": statistics.median(r["odometry"]["angular_rps"] for r in pulse_rows),
         "median_left_mps": left,
         "median_right_mps": right,
-        "max_abs_linear_mps": max(abs(r["odometry"]["linear_mps"]) for r in pulse_rows),
-        "max_abs_angular_rad_s": max(abs(r["odometry"]["angular_rps"]) for r in pulse_rows),
+        "max_abs_linear_mps": max(abs(r["odometry"]["linear_mps"]) for r in motion_rows),
+        "max_abs_angular_rad_s": max(abs(r["odometry"]["angular_rps"]) for r in motion_rows),
+        "max_abs_wheel_mps": {
+            side: max(abs(r["odometry"][f"{side}_mps"]) for r in motion_rows)
+            for side in ("left", "right")
+        },
         "peak_abs_wire_permille": max(max(map(abs, r["acknowledged_wire_duty"])) for r in drive),
         "moving_wheel_magnitude_imbalance_mps": moving_left - moving_right,
         "left_raw_encoder_delta": left_counts,
@@ -286,6 +300,9 @@ def pulse(bag, direction, *, speed=None, seconds=None):
         "command_stamp_to_ack_ms": (drive[0]["trace_stamp_ns"] - command_stamp) / 1e6,
         "command_stamp_to_motion_ms": (moving["encoder_stamp_ns"] - command_stamp) / 1e6,
         "zero_record_to_still_ms": (after[stopped]["encoder_stamp_ns"] - zero) / 1e6,
+        "zero_ack_to_still_ms": ((after[stopped]["encoder_stamp_ns"] - zero_ack) / 1e6
+                                 if zero_ack is not None and zero_ack <= after[stopped]["encoder_stamp_ns"]
+                                 else None),
         "stopping_distance_m": max(math.hypot(p["x"] - initial["x"], p["y"] - initial["y"]) for p in tail),
         "stopping_yaw_rad": max(abs(math.remainder(p["yaw"] - initial["yaw"], math.tau)) for p in tail),
     }
@@ -299,14 +316,31 @@ def verify_post_assist(drive, pulse_rows, plateau_end, paired_motion):
     ordinary = [row for row in drive if assisted[-1]["trace_stamp_ns"] < row["trace_stamp_ns"] <= plateau_end]
     late = []
     if ordinary:
-        settled_ns = ordinary[0]["trace_stamp_ns"] + 150_000_000
+        settled_ns = ordinary[0]["trace_stamp_ns"] + POST_ASSIST_SETTLE_NS
         late = [row for row in pulse_rows if settled_ns <= row["encoder_stamp_ns"] < plateau_end]
+    error = "Startup assist was observed but both wheels did not sustain motion on ordinary duty"
     if len(late) < 3 or not all(map(paired_motion, late[-3:])):
-        raise ValueError("Startup assist was observed but both wheels did not sustain motion on ordinary duty")
+        raise ValueError(error)
+    last_paired = late[0]["encoder_stamp_ns"]
+    paired_samples = 0
+    for row in late:
+        stamp = row["encoder_stamp_ns"]
+        if stamp - last_paired >= MAX_UNPAIRED_NS:
+            raise ValueError(error)
+        if paired_motion(row):
+            last_paired = stamp
+            paired_samples += 1
+    initial = [row["odometry"] for row in pulse_rows
+               if assisted[0]["trace_stamp_ns"] <= row["encoder_stamp_ns"] < ordinary[0]["trace_stamp_ns"]]
     return {
         "assist_ack_count": len(assisted),
+        "assist_wire_duties": sorted({tuple(row["acknowledged_wire_duty"]) for row in assisted}),
+        "assist_peak_abs_linear_mps": max((abs(row["linear_mps"]) for row in initial), default=None),
+        "assist_peak_abs_angular_rad_s": max((abs(row["angular_rps"]) for row in initial), default=None),
+        "peak_abs_angular_rad_s_on_ordinary_duty": max(abs(row["odometry"]["angular_rps"]) for row in late),
         "ordinary_wire_duties": sorted({tuple(row["acknowledged_wire_duty"]) for row in ordinary}),
         "late_samples": len(late),
+        "paired_samples": paired_samples,
         "median_left_mps": statistics.median(row["odometry"]["left_mps"] for row in late),
         "median_right_mps": statistics.median(row["odometry"]["right_mps"] for row in late),
         "median_angular_rad_s": statistics.median(row["odometry"]["angular_rps"] for row in late),
@@ -442,6 +476,7 @@ def draft_profile(output, results):
     """Collect axle measurements and use the recorded maxima as starting bounds."""
     from lidar_robot.recovery_geometry import AxleEnvelope
     from lidar_robot.validated_geometry import CHECKS
+    from lidar_robot.wheel_feedback import FEEDBACK_PROFILE
 
     rows = [json.loads(path.read_text()) for path in results]
     directions = {row.get("direction") for row in rows}
@@ -450,11 +485,16 @@ def draft_profile(output, results):
         raise ValueError("Draft stopping bounds need one consistent drive profile")
     control = controls.pop()
     if control != "open-loop":
+        if control != FEEDBACK_PROFILE:
+            raise ValueError(f"Use new loaded receipts for {FEEDBACK_PROFILE}")
         if any(row.get("stop_confirmed") is not True for row in rows):
             raise ValueError("Feedback draft requires passing batch receipts with confirmed STOP")
         if any(not any(row["direction"] == axis and row.get("requested_speed") == cap for row in rows)
                for axis, cap in TOP_SPEED.items()):
             raise ValueError("Feedback draft needs passing loaded pulses at all four speed caps")
+        if any(not any(row["direction"] == axis and row.get("requested_speed") == speed for row in rows)
+               for _, axis, speed in LOW_SPEED_TRIALS):
+            raise ValueError("Feedback draft needs passing low-speed pulses in all four directions")
     if not set(AXES) <= directions:
         raise ValueError("Provide successful loaded pulse JSON for forward, reverse, left and right")
 
@@ -522,9 +562,8 @@ def main():
             control = args.drive_control or FEEDBACK_PROFILE
             if control not in ("open-loop", FEEDBACK_PROFILE):
                 raise ValueError(f"Expected open-loop or {FEEDBACK_PROFILE} drive control")
-            batch(args.directory, args.trial or ["cw-low:right:0.08", "ccw-low:left:0.08",
-                                                "reverse-low:reverse:0.02", "forward:forward:0.05",
-                                                "reverse:reverse:0.04", "ccw:left:0.4", "cw:right:0.4"],
+            presets = LOW_SPEED_TRIALS + tuple((axis, axis, speed) for axis, speed in TOP_SPEED.items())
+            batch(args.directory, args.trial or [f"{label}:{axis}:{speed:g}" for label, axis, speed in presets],
                   args.seconds, control, args.retest)
             return 0
         if args.command == "draft":

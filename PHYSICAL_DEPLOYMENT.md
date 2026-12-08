@@ -4,6 +4,142 @@ Keep motor power disconnected through transfer, build, tests, and preview.
 The checked-in TOML disables motors. The existing Uno firmware can stay
 flashed if it reports `uno-1.1`, capability `03`.
 
+## Incremental v3 deployment and four-direction retest
+
+### What the Pi recordings established
+
+In the v2 CCW bag, the smoother reached +0.08 rad/s and the final
+command stayed positive through the stall. The Uno acknowledged
+`−29/+28` on the ramp and `−47/+45` on the plateau. The left encoder
+reached −187 counts. The right reached −4 counts by 309 ms and stayed
+there. The base reported the stall at 842 ms. Collision Monitor
+reported an invalid source 303 ms later. Neither the smoother nor
+Collision Monitor cut the command before the stall.
+
+The previous open-loop CCW trial at the same request moved both wheels
+after `−56/+56` permille. Historical straight trials broke away around
+60 permille in each direction. These are observed operating points.
+The new CCW start uses 60 permille per wheel. Straight assist is limited
+to near-straight starts from rest at or above 0.010 m/s forward or
+0.015 m/s reverse, and only when both ordinary duties are below 60.
+There is no added holding duty. The paired start still has one attempt
+per continuous request, yields to zero immediately, and cuts out when
+both wheels move or either reaches its target.
+
+The successful v2 CW bag had one `+104/−104` ACK at 218 ms. Two-wheel
+motion was observed around 240 ms. The peak of 0.17253 rad/s was sampled
+at 341 ms, before the ordinary-duty ACK at 354 ms. The settled
+ordinary-duty peak was 0.08142 rad/s and its median was 0.06433 rad/s
+in magnitude. The CW duty and handoff timing are unchanged for this
+targeted retest. Compare both the startup peak and the stopping yaw
+on the intended floor before approving v3. The v2 receipt's 17 late
+samples include 16 with both wheels beyond the paired-motion threshold.
+
+The motor-disabled comparison recorded peak poll gaps of 46 ms for
+hardware only and 93 ms for the full preview. The successful CW pulse
+peaked at 39 ms. All three were below the 150 ms deadline, so this
+retest requires no separate Pi timing campaign.
+
+### Transfer the correction
+
+With the previous launch stopped and motor power disconnected, run on
+the Mac:
+
+```bash
+cd ~/Documents/ee403w_physical_integration
+git bundle create ~/ee403w-feedback-v3.bundle 993681e..codex/physical-robot-integration
+scp ~/ee403w-feedback-v3.bundle robot@lidarbot.local:~/
+```
+
+On the Pi, fast-forward the existing candidate worktree. The local TOMLs,
+install overlay and old recording directories can stay in place.
+
+```bash
+cd ~/ee403w_hardware_feedback
+git status --short
+git bundle verify "$HOME/ee403w-feedback-v3.bundle"
+git fetch "$HOME/ee403w-feedback-v3.bundle" refs/heads/codex/physical-robot-integration
+git merge --ff-only FETCH_HEAD
+```
+
+Run this setup in each Pi terminal:
+
+```bash
+cd ~/ee403w_hardware_feedback
+source /opt/ros/jazzy/setup.bash
+source ros2_ws/install/setup.bash
+export LIDAR_ROBOT_ROOT="$PWD" PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+export ROS_DOMAIN_ID=83 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS EE403W_VALIDATED_GEOMETRY_FILE
+export RUN="$HOME/rover-runs/physical-feedback-v3-01"
+mkdir -p "$RUN"
+```
+
+With motor power disconnected:
+
+```bash
+python3 -c 'from lidar_robot.wheel_feedback import FEEDBACK_PROFILE; assert FEEDBACK_PROFILE == "wheel-feedback-v3"; print(FEEDBACK_PROFILE)'
+git rev-parse HEAD | tee "$RUN/commit.txt"
+./scripts/test.sh all
+```
+
+The changed runtime module and calibration tool run from source. The
+existing install overlay and Uno firmware are sufficient.
+
+### Run the consolidated retest
+
+Use a clear lane and a second operator at the power disconnect. After
+explicit powered authorization, start the calibration graph:
+
+```bash
+EE403W_WHEEL_FEEDBACK=1 EE403W_PHYSICAL_MOTION_TRACE=1 \
+  ros2 launch robot_bringup physical_nav.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
+  enable_motion:=true manual_slam_validated:=true calibration_only:=true \
+  2>&1 | tee "$RUN/calibration.log"
+```
+
+In the operator terminal, run the four low-speed cases first. Each pulse
+lasts one second, requires separate authorization, records a bag and
+confirms STOP/DISARM. The batch stops on the first failure.
+
+```bash
+./scripts/calibrate_physical.sh batch "$RUN/pulses" --seconds 1 \
+  --trial ccw-low:left:0.08 --trial cw-low:right:0.08 \
+  --trial forward-low:forward:0.01 --trial reverse-low:reverse:0.015
+```
+
+Require paired wheel motion after the assist, signed motion that matches
+the request, and confirmed STOP/DISARM. Review the startup and settled
+peaks, drift, stopping distance and yaw before proceeding. If there is
+a stall, excess excursion or loss of clearance, keep the bag and
+stop the sequence. A post-assist stall calls for inspecting the holding
+response before changing breakaway torque. Keep this command ready:
+
+```bash
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```
+
+For full deployment evidence, rerun the batch with no selectors. It skips
+the four matching passing receipts and runs the four speed-cap points.
+Use the same surface, loading and battery conditions for the stopping
+review. The batch requires the final routed command to reach each
+selected calibration speed.
+
+```bash
+./scripts/calibrate_physical.sh batch "$RUN/pulses" --seconds 1
+./scripts/calibrate_physical.sh draft "$RUN/validated-geometry-feedback-draft.json" \
+  "$RUN"/pulses/*/result.json
+```
+
+Keep the v2 CW receipt as comparative evidence for the same CW policy.
+The v2 CCW failure and older open-loop receipts support the diagnosis
+and selection of starting duties. Only passing v3 receipts satisfy
+v3 batch resume and the physical stopping profile. Existing geometry,
+LiDAR coverage and watchdog evidence remains applicable where the
+hardware and conditions are unchanged. Loaded stopping and final
+approval must cover the new controller.
+
 ## Transfer and build
 
 After deployment authorization, run on the Mac:
@@ -101,7 +237,7 @@ Confirm the complete rigid outline and the caster sweep. Reuse the
 measured axle-relative extents if hardware is unchanged. End the preview
 with Ctrl-C after acknowledged DISARM.
 
-## Incremental clockwise retest after the 19bc02d deployment
+## Historical v1 clockwise evidence
 
 The failed `cw-low-20261208T035747Z-b2eab3cc` bag used
 `wheel-feedback-v1`. Time below is relative to the first recorded upstream
@@ -133,146 +269,6 @@ both wheels to still turn in the expected directions after the first
 ordinary-duty ACK and 150 ms of settling, near the end of the command
 plateau. Treat this as operating evidence under the tested condition.
 
-### Transfer just the correction
-
-Stop the previous launch and disconnect motor power. On the Mac:
-
-```bash
-cd ~/Documents/ee403w_physical_integration
-git bundle create ~/ee403w-cw-feedback-v2.bundle 19bc02d..codex/physical-robot-integration
-scp ~/ee403w-cw-feedback-v2.bundle robot@lidarbot.local:~/
-```
-
-On the Pi, use the existing deployment worktree and keep its local TOMLs
-and recording directories. Fetching a bundle does not require a remote push.
-
-```bash
-cd ~/ee403w_hardware_feedback
-git status --short
-git bundle verify "$HOME/ee403w-cw-feedback-v2.bundle"
-git fetch "$HOME/ee403w-cw-feedback-v2.bundle" refs/heads/codex/physical-robot-integration
-git merge --ff-only FETCH_HEAD
-git rev-parse HEAD
-```
-
-Run in each Pi terminal. The previous symlink install and the source
-`PYTHONPATH` pick up the Python changes directly.
-
-```bash
-cd ~/ee403w_hardware_feedback
-source /opt/ros/jazzy/setup.bash
-source ros2_ws/install/setup.bash
-export LIDAR_ROBOT_ROOT="$PWD" PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
-export ROS_DOMAIN_ID=83 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-unset ROS_STATIC_PEERS EE403W_VALIDATED_GEOMETRY_FILE EE403W_WHEEL_FEEDBACK EE403W_PHYSICAL_MOTION_TRACE
-export RUN="$HOME/rover-runs/physical-feedback-v2-01"
-mkdir -p "$RUN"
-```
-
-With motor power disconnected, confirm the overlay and run tests:
-
-```bash
-python3 - <<'PYCODE'
-from pathlib import Path
-from lidar_robot.wheel_feedback import FEEDBACK_PROFILE
-from robot_base_bridge import physical_base_node
-
-assert FEEDBACK_PROFILE == "wheel-feedback-v2"
-path = Path(physical_base_node.__file__).resolve()
-assert path.is_relative_to(Path.cwd() / "ros2_ws/src/robot_base_bridge"), path
-print(FEEDBACK_PROFILE, path)
-PYCODE
-git rev-parse HEAD | tee "$RUN/commit.txt"
-./scripts/test.sh all
-```
-
-If the node resolves to an installed copy, run
-`(cd ros2_ws && colcon build --symlink-install --packages-select robot_base_bridge)`
-and source the overlay again. The other packages and firmware need no rebuild.
-
-### Run the one authorized retest
-
-On the Pi, after the disconnected checks and with an operator ready
-at the physical disconnect:
-
-```bash
-EE403W_WHEEL_FEEDBACK=1 EE403W_PHYSICAL_MOTION_TRACE=1 \
-  ros2 launch robot_bringup physical_nav.launch.py \
-  config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
-  enable_motion:=true manual_slam_validated:=true calibration_only:=true \
-  2>&1 | tee "$RUN/calibration.log"
-```
-
-In a separate Pi terminal with the same setup:
-
-```bash
-./scripts/calibrate_physical.sh batch "$RUN/pulses" --trial cw-low:right:0.08 --seconds 1
-```
-
-Expect `wheel-feedback-v2`, an acknowledged paired startup duty on a
-ramped start from rest, then ordinary duty with sustained motion on both
-wheels and confirmed STOP/DISARM. Check the `post_assist` result and
-measured yaw and drift. If the assisted start succeeds and either wheel
-then stalls, retain the bag and stop there for analysis. The bag can
-distinguish failed breakaway from failed sustained motion. To repeat
-a passing pulse, append `--retest`. After a fault, inspect the bag and
-logs with the rover stopped before restarting the calibration launch.
-Keep this command ready:
-
-```bash
-ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
-```
-
-A successful selective retest informs the later stopping review. Powered
-autonomy still requires an approved v2 geometry profile.
-
-### Isolate the 299 ms preview gap
-
-The startup of the calibration launch included delayed initial odometry
-discovery. During the failed pulse, active trace samples had encoder
-poll gaps of 31–35 ms and ENC requests of 7–11 ms. The run-to-date
-diagnostic maxima were 65 ms between encoder polls and 17 ms for a
-serial request, with zero timeouts. That bag contains no 299 ms event.
-The separate preview peak remains unlocalized. The single-threaded
-base performs synchronous serial status work as well as ENC polling,
-so the maximum poll-to-poll interval alone cannot distinguish executor
-delay, the prior callback's work, or host scheduling.
-
-For one stationary comparison with motor power disconnected, run the
-hardware graph first and then the full preview as separate fresh launches.
-Keep Foxglove and the high-rate trace off. Use the preview TOML for both:
-
-```bash
-ros2 launch robot_bringup physical_hardware.launch.py \
-  config_path:="$HOME/.config/ee403w/robot-feedback-preview.toml" enable_motion:=false \
-  2>&1 | tee "$RUN/hardware-timing.log"
-```
-
-```bash
-ros2 launch robot_bringup physical_explore.launch.py \
-  config_path:="$HOME/.config/ee403w/robot-feedback-preview.toml" \
-  enable_motion:=false autonomous:=false 2>&1 | tee "$RUN/preview-timing.log"
-```
-
-Start the two collectors in separate terminals before each launch and
-stop them after steady state. Use `STAGE=hardware` for the first run and
-`STAGE=preview` for the second.
-
-```bash
-ros2 topic echo /physical/encoders --field data > "$RUN/$STAGE-encoders.yaml"
-```
-
-```bash
-vmstat -t 1 > "$RUN/$STAGE-vmstat.txt"
-```
-
-Compare when the maximum poll gap grows with `max_encoder_request_ms`,
-`serial_statistics.max_request_ms` and host runnable load. A normal
-serial maximum concurrent with the longer poll gap narrows the search
-to the executor, callback work or host scheduling. The stop and
-freshness deadlines stay at their existing values. Diagnose repeated
-active-time gaps before proceeding with powered autonomy.
-
 ## One supervised loaded calibration batch
 
 Use a clear lane and a second operator at the physical power disconnect.
@@ -301,7 +297,8 @@ DISARM. Continue with the remaining presets using the same directory:
 
 The second command reuses valid matching receipts and asks for
 `AUTHORIZE` before each remaining pulse. It tests 0.08 rad/s in both
-turn directions, 0.02 m/s reverse, and the four full-cap directions.
+turn directions, 0.01 m/s forward, 0.015 m/s reverse, and the four
+full-cap directions.
 After inspecting a failure, select the same label with `--trial`.
 Use `--retest` for an independent repeat of a previously passing trial.
 Each attempt writes a separate bag, recorder log, and result or failure

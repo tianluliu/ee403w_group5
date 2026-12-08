@@ -5,7 +5,7 @@ import math
 from .kinematics import DriveCommand, Twist, clamp_twist, twist_to_wheel_speeds
 
 
-FEEDBACK_PROFILE = "wheel-feedback-v2"
+FEEDBACK_PROFILE = "wheel-feedback-v3"
 
 
 class WheelFeedback:
@@ -18,7 +18,8 @@ class WheelFeedback:
     STALL_MS = 650
     ASSIST_MS = 200
     ASSIST_CHECK_MS = 400
-    ASSIST_DUTY = 104
+    CW_ASSIST_DUTY = 104
+    LOW_SPEED_ASSIST_DUTY = 60
     ZERO = DriveCommand(0, 0, Twist())
 
     def __init__(self, cfg):
@@ -39,6 +40,21 @@ class WheelFeedback:
     def _end_assist(self):
         self._assist_started_ms = None
         self._assist_pulsing = False
+
+    def _startup_duty(self, twist, directions, feedforward):
+        # Use the loaded clockwise result unchanged. The earlier CCW and
+        # straight trials started near 56 and 60 permille, respectively.
+        if abs(twist.linear) <= 0.002 and 0.075 <= abs(twist.angular) <= 0.18:
+            if directions == (1, -1):
+                return min(self.duty_cap, self.CW_ASSIST_DUTY)
+            eligible = directions == (-1, 1)
+        else:
+            eligible = abs(twist.angular) <= 0.005 and (
+                (directions == (1, 1) and twist.linear >= 0.010)
+                or (directions == (-1, -1) and twist.linear <= -0.015)
+            )
+        duty = min(self.duty_cap, self.LOW_SPEED_ASSIST_DUTY)
+        return duty if eligible and max(feedforward) < duty else 0
 
     def compute(self, twist, measured, now_ms):
         self.assist_applied = False
@@ -81,13 +97,14 @@ class WheelFeedback:
         # The smoother can establish both wheel signs before the angular
         # request reaches the assist band. Keep one attempt per nonzero
         # request, including through dips below the band or changes of sign.
-        assist_band = (directions == (1, -1) and abs(target_twist.linear) <= 0.002
-                       and -0.18 <= target_twist.angular <= -0.075)
-        if not assist_band or all(moving):
+        feedforward = tuple(abs(v) * 1000 / (self.FORWARD if sign > 0 else self.REVERSE)[i]
+                            for i, (v, sign) in enumerate(zip(requested, directions)))
+        assist_duty = self._startup_duty(target_twist, directions, feedforward)
+        if not assist_duty or all(moving):
             self._end_assist()
         if all(moving):
             self._assist_used = True
-        if (assist_band and not self._assist_used
+        if (assist_duty and not self._assist_used
                 and all(abs(speed) < self.MOVING for speed in speeds)):
             self._assist_used = True
             self._assist_started_ms = now_ms
@@ -97,7 +114,7 @@ class WheelFeedback:
             assist_age = now_ms - self._assist_started_ms
             if assist_age >= self.ASSIST_CHECK_MS:
                 self.reset()
-                raise ValueError("paired clockwise start did not move both wheels")
+                raise ValueError("paired startup assist did not move both wheels")
             # Once either wheel reaches its target, ordinary control resumes
             # for both. Keep checking for paired motion until the deadline.
             if assist_age >= self.ASSIST_MS or any(
@@ -105,9 +122,9 @@ class WheelFeedback:
             ):
                 self._assist_pulsing = False
             if self._assist_pulsing:
-                duty = min(self.ASSIST_DUTY, self.duty_cap)
                 self.assist_applied = True
-                return DriveCommand(duty, -duty, target_twist)
+                left, right = directions
+                return DriveCommand(left * assist_duty, right * assist_duty, target_twist)
 
         can_trim_up = all(active == 0 or rolling for active, rolling in zip(directions, moving))
         duties = []
@@ -115,12 +132,11 @@ class WheelFeedback:
             if not sign:
                 duties.append(0.0)
                 continue
-            slope = (self.FORWARD if sign > 0 else self.REVERSE)[i]
             trim = 2200 * (abs(v) - sign * speed)
             # A lagging wheel cannot get extra duty until the demanded wheels
             # are moving. Overspeed can always reduce duty.
             trim = max(-self.MAX_TRIM, min(self.MAX_TRIM if can_trim_up else 0.0, trim))
-            duties.append(sign * max(0.0, abs(v) * 1000 / slope + trim))
+            duties.append(sign * max(0.0, feedforward[i] + trim))
 
         peak = max(map(abs, duties))
         scale = min(1.0, self.duty_cap / peak) if peak else 1.0

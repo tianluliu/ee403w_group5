@@ -21,9 +21,12 @@ remain to be validated on the rover. The persistent calibration batch records
 each authorized pulse and confirms STOP/DISARM before accepting its results.
 The Pi built all five packages and passed 478 unit and 17 integration
 tests at `19bc02d`. Its first 0.08 rad/s CW run exposed missed startup
-assistance after the velocity smoother ramp. The v2 controller handles
-that ramp and still needs one loaded retest to establish paired
-breakaway and sustained motion across the ordinary-duty handoff.
+assistance after the velocity smoother ramp. Pi testing of v2 passed
+483 unit and 18 integration tests, then confirmed loaded clockwise
+startup and ordinary-duty handoff. The subsequent CCW pulse stalled
+the right wheel at +45 permille. The v3 candidate carries the proven
+clockwise policy forward and adds bounded startup assistance for
+CCW and low-speed straight commands. Loaded v3 checks are pending.
 See [PHYSICAL_DEPLOYMENT.md](../PHYSICAL_DEPLOYMENT.md).
 
 ## Executive summary

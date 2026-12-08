@@ -54,8 +54,74 @@ class WheelFeedbackTests(unittest.TestCase):
         for elapsed, yaw, expected in observed:
             duty = self.control.compute(Twist(0, yaw), stopped, elapsed)
             self.assertEqual((duty.left_permille, duty.right_permille), expected)
-        with self.assertRaisesRegex(ValueError, "paired clockwise start"):
+        with self.assertRaisesRegex(ValueError, "paired startup assist"):
             self.control.compute(Twist(0, -0.08), stopped, 533)
+
+    def test_bidirectional_startup_uses_pair_once_after_a_ramp(self):
+        stopped = WheelSpeeds(0, 0)
+        cases = (
+            (Twist(0, -0.05), Twist(0, -0.08), (104, -104)),
+            (Twist(0, 0.05), Twist(0, 0.08), (-60, 60)),
+            (Twist(0.009), Twist(0.015), (60, 60)),
+            (Twist(-0.014), Twist(-0.015), (-60, -60)),
+        )
+        for entry, target, duties in cases:
+            with self.subTest(target=target):
+                self.control.reset()
+                self.control.compute(entry, stopped, 0)
+                self.assertFalse(self.control.assist_applied)
+                self._check_paired_assist(target, stopped, 133, duties)
+                self._check_paired_assist(target, stopped, 265, duties)
+                self.control.compute(target, stopped, 397)
+                self.assertFalse(self.control.assist_applied)
+                with self.assertRaisesRegex(ValueError, "did not move both wheels"):
+                    self.control.compute(target, stopped, 533)
+
+    def _check_paired_assist(self, target, speeds, elapsed, expected):
+        duty = self.control.compute(target, speeds, elapsed)
+        self.assertEqual((duty.left_permille, duty.right_permille), expected)
+        self.assertTrue(self.control.assist_applied)
+
+    def test_all_modes_drop_assist_at_overspeed_and_detect_later_stalls(self):
+        for target, ideal in ((Twist(0, -0.08), (0.014, -0.014)),
+                              (Twist(0, 0.08), (-0.014, 0.014)),
+                              (Twist(0.01), (0.010, 0.010)),
+                              (Twist(-0.015), (-0.015, -0.015))):
+            with self.subTest(target=target):
+                self.control.reset()
+                self.control.compute(target, WheelSpeeds(0, 0), 0)
+                self.assertTrue(self.control.assist_applied)
+                too_fast = WheelSpeeds(*(speed * 2 for speed in ideal))
+                duty = self.control.compute(target, too_fast, 133)
+                self.assertFalse(self.control.assist_applied)
+                self.assertLess(max(abs(duty.left_permille), abs(duty.right_permille)), 47)
+                one_stalled = WheelSpeeds(ideal[0], 0.0)
+                self.control.compute(target, one_stalled, 265)
+                self.assertFalse(self.control.assist_applied)
+                with self.assertRaisesRegex(ValueError, "stalled commanded wheel"):
+                    self.control.compute(target, one_stalled, 783)
+
+    def test_motion_that_is_tiny_curved_or_already_has_torque_never_gets_assist(self):
+        for twist in (Twist(0.009), Twist(-0.010), Twist(0.015, 0.02),
+                      Twist(0.025), Twist(-0.02), Twist(0, 0.12)):
+            with self.subTest(twist=twist):
+                self.control.reset()
+                self.control.compute(twist, WheelSpeeds(0, 0), 0)
+                self.assertFalse(self.control.assist_applied)
+
+    def test_all_modes_cancel_on_final_zero_and_do_not_kick_on_a_nonzero_dip(self):
+        stopped = WheelSpeeds(0, 0)
+        for target in (Twist(0, -0.08), Twist(0, 0.08), Twist(0.01), Twist(-0.015)):
+            with self.subTest(target=target):
+                self.control.reset()
+                self.control.compute(target, stopped, 0)
+                self.assertTrue(self.control.assist_applied)
+                self.assertEqual(self.control.compute(Twist(0.003), stopped, 40), self.control.ZERO)
+                self.control.compute(target, stopped, 60)
+                self.assertFalse(self.control.assist_applied)
+                self.assertEqual(self.control.compute(Twist(), None, 70), self.control.ZERO)
+                self.control.compute(target, stopped, 160)
+                self.assertTrue(self.control.assist_applied)
 
     def test_interrupted_ramp_and_collision_zero_cancel_assistance(self):
         stopped = WheelSpeeds(0, 0)
@@ -92,7 +158,7 @@ class WheelFeedbackTests(unittest.TestCase):
         self.assertFalse(self.control.assist_applied)
         duty = self.control.compute(turn, WheelSpeeds(0.002, 0), 130)
         self.assertEqual((duty.left_permille, duty.right_permille), (44, -47))
-        with self.assertRaisesRegex(ValueError, "paired clockwise start"):
+        with self.assertRaisesRegex(ValueError, "paired startup assist"):
             self.control.compute(turn, WheelSpeeds(0, 0), 400)
 
     def test_tiny_commands_never_get_assist_or_duty(self):
