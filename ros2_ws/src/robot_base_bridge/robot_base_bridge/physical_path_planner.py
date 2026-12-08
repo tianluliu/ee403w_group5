@@ -4,6 +4,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import json
 import math
+import struct
 import time
 
 import rclpy
@@ -12,7 +13,7 @@ from nav2_msgs.action import ComputePathToPose
 from nav2_msgs.msg import CollisionMonitorState
 from nav_msgs.msg import OccupancyGrid, Path
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from rclpy._rclpy_pybind11 import RCLError
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.duration import Duration
@@ -58,10 +59,31 @@ class PhysicalPathPlanner(Node):
         self.create_subscription(CollisionMonitorState, "/collision_monitor_state", self._on_collision, 10)
         self._path_pub = self.create_publisher(Path, "/plan", 1)
         self._diagnostics = self.create_publisher(String, "/physical/path_feasibility", 10)
+        self._warm_status = self.create_publisher(
+            Bool, "/physical/planner_ready", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        resolution = self.declare_parameter("map_resolution_m", 0.05).value
+        if not math.isfinite(resolution) or resolution <= 0:
+            raise ValueError("invalid physical map resolution")
+        resolution = struct.unpack("f", struct.pack("f", resolution))[0]
+        self._warmed = False
+        self._warm_job = self._worker.submit(self._warm_lattice, resolution)
+        self._warm_timer = self.create_timer(0.1, self._finish_warmup)
         self._action = ActionServer(
             self, ComputePathToPose, "compute_path_to_pose", execute_callback=self._execute,
             cancel_callback=lambda _: CancelResponse.ACCEPT,
         )
+
+    def _warm_lattice(self, resolution):
+        planner = DirectionalPlanner(Grid(1, 1, resolution, (0,)), self._profile, self._forward, self._turns)
+        planner.warm_lattice()
+
+    def _finish_warmup(self):
+        if self._warm_job.done():
+            self._warm_job.result()
+            self._warmed = True
+            self._warm_status.publish(Bool(data=True))
+            self._warm_timer.cancel()
+            self.get_logger().info("Fixed directional geometry ready")
 
     def _envelope(self, key):
         return AxleEnvelope(*json.loads(self.declare_parameter(key, "").value))
@@ -151,6 +173,10 @@ class PhysicalPathPlanner(Node):
     async def _execute(self, handle):
         # Keep DDS callbacks on the single-threaded ROS executor. A worker
         # runs at most one search while sensor messages continue to arrive.
+        if not self._warmed:
+            handle.abort()
+            return ComputePathToPose.Result(error_code=ComputePathToPose.Result.TIMEOUT,
+                                            error_msg="directional geometry warming")
         if self._planning:
             handle.abort()
             return ComputePathToPose.Result(error_code=ComputePathToPose.Result.TIMEOUT,
@@ -176,21 +202,24 @@ class PhysicalPathPlanner(Node):
         if handle.is_cancel_requested:
             handle.canceled()
             return ComputePathToPose.Result()
-        self._diagnostics.publish(String(data=json.dumps({
-            "stamp_ns": self.get_clock().now().nanoseconds, "reason": result.error_msg or "clear",
-            "planning_s": time.monotonic() - began, "path_poses": len(result.path.poses),
-            "planner_id": handle.request.planner_id or "GridBased",
-            "requested_goal": [handle.request.goal.pose.position.x, handle.request.goal.pose.position.y],
-            "path_goal": ([result.path.poses[-1].pose.position.x, result.path.poses[-1].pose.position.y]
-                          if result.path.poses else None),
-        })))
+        if self._diagnostics.get_subscription_count():
+            self._diagnostics.publish(String(data=json.dumps({
+                "stamp_ns": self.get_clock().now().nanoseconds, "reason": result.error_msg or "clear",
+                "planning_s": time.monotonic() - began, "path_poses": len(result.path.poses),
+                "planner_id": handle.request.planner_id or "GridBased",
+                "requested_goal": [handle.request.goal.pose.position.x, handle.request.goal.pose.position.y],
+                "path_goal": ([result.path.poses[-1].pose.position.x, result.path.poses[-1].pose.position.y]
+                              if result.path.poses else None),
+            })))
         if result.error_code == result.NONE:
-            self._last_route = (time.monotonic(), tuple(
-                (item.pose.position.x, item.pose.position.y) for item in result.path.poses
-            ))
-            self._path_pub.publish(result.path)
+            if handle.request.planner_id != "PhysicalFrontier":
+                self._last_route = (time.monotonic(), tuple(
+                    (item.pose.position.x, item.pose.position.y) for item in result.path.poses
+                ))
+                self._path_pub.publish(result.path)
             handle.succeed()
         else:
+            self.get_logger().warning(f"Directional planning failed ({result.error_code}): {result.error_msg}")
             handle.abort()
         return result
 

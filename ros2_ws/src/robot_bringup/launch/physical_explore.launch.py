@@ -57,8 +57,10 @@ def _exploration_actions(context):
         explorer,
     ]
     if autonomous:
+        directional = parameters.get("directional_frontiers", False)
         readiness = Node(package="robot_explorer", executable="physical_readiness_node", output="screen",
-                         parameters=[{"use_sim_time": False}])
+                         parameters=[{"use_sim_time": False, "require_planner_warmup": directional,
+                                      "detailed_timing": not directional}])
         for node, name in ((explorer, "explorer"), (readiness, "readiness monitor")):
             actions.insert(0, RegisterEventHandler(OnProcessExit(target_action=node, on_exit=[
                 EmitEvent(event=Shutdown(reason=f"physical {name} exited")),

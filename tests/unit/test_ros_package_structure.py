@@ -465,7 +465,9 @@ class SafetyBoundaryTests(unittest.TestCase):
                         and call.func.attr == "create_publisher"
                     ]
                     self.assertCountEqual(publishers, ["self.create_publisher(Path, '/plan', 1)",
-                                                       "self.create_publisher(String, '/physical/path_feasibility', 10)"])
+                                                       "self.create_publisher(String, '/physical/path_feasibility', 10)",
+                                                       "self.create_publisher(Bool, '/physical/planner_ready', "
+                                                       "QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))"])
                     tokens = [token for token in tokens if token not in {
                         "/cmd_vel_smoothed", "TwistStamped", "geometry_msgs.msg.TwistStamped",
                     }]
@@ -717,6 +719,11 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         self.assertEqual(governed[1]["remappings"], [("cmd_vel", "cmd_vel_nav"),
                                                    ("cmd_vel_smoothed", "cmd_vel_smoothed_raw")])
         self.assertEqual(governed[2]["remappings"], [])
+        directional = env["nav2_actions"]("physical.yaml", directional_planner=True, tree_path="tree.xml")
+        self.assertEqual(directional[-1]["parameters"][0]["node_names"],
+                         ["controller_server", "planner_server", "bt_navigator",
+                          "velocity_smoother", "collision_monitor"])
+
 
     def test_preview_keeps_motors_off_and_omits_physical_services(self):
         from lidar_robot.config import load_config

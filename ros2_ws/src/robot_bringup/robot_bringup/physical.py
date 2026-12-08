@@ -185,12 +185,15 @@ def navigation_actions(context):
                        config_path=path, enable_motion=LaunchConfiguration("enable_motion"))]
     tree_path = None
     if backup:
-        tree_path, backup_actions = physical_backup_actions(profile_path, stop_polygons=stop_polygons, turn_slow=turn_slow)
+        tree_path, backup_actions = physical_backup_actions(
+            profile_path, stop_polygons=stop_polygons, turn_slow=turn_slow, low_resource=feedback_backup)
         actions.extend(backup_actions)
     if feedback_backup and not calibration:
+        slam_config = yaml.safe_load((root_path() / "config/slam_toolbox_physical.yaml").read_text())
+        resolution = slam_config["slam_toolbox"]["ros__parameters"]["resolution"]
         planner = Node(package="robot_base_bridge", executable="physical_path_planner",
                        output="screen", parameters=[{"geometry_profile": str(Path(profile_path).resolve()),
-                                                      **planner_bounds}])
+                                                      "map_resolution_m": resolution, **planner_bounds}])
         actions.extend([
             RegisterEventHandler(OnProcessExit(target_action=planner, on_exit=[
                 EmitEvent(event=Shutdown(reason="physical path planner exited")),
@@ -212,7 +215,7 @@ def navigation_actions(context):
                                   govern_curvature=feedback, directional_planner=feedback_backup and not calibration)
 
 
-def rewrite_backup_tree(tree, *, geometry_aware=False):
+def rewrite_backup_tree(tree, *, geometry_aware=False, low_resource=False):
     recovery = tree.find(".//RoundRobin[@name='RecoveryActions']")
     pipeline = tree.find(".//PipelineSequence[@name='NavigateWithReplanning']")
     follow = None if pipeline is None else pipeline.find("RecoveryNode[@name='FollowPath']")
@@ -250,14 +253,35 @@ def rewrite_backup_tree(tree, *, geometry_aware=False):
             raise RuntimeError("Unexpected planner layout in the installed Jazzy NavigateToPose tree")
         rate[:] = [plan]
         rate.set("hz", "2.0")
+        if low_resource:
+            # Check validity twice per second and replan on invalidation,
+            # goal change or recovery. Periodically replacing a valid path
+            # can cancel an in-progress turn on a new whole-spin check.
+            behavior = tree.find(".//BehaviorTree")
+            wrapper = ElementTree.Element("Sequence")
+            ElementTree.SubElement(wrapper, "Script", code="physical_path_current := false")
+            behavior.remove(outer)
+            wrapper.append(outer)
+            behavior.append(wrapper)
+            check = ElementTree.Element("Fallback")
+            reuse = ElementTree.SubElement(check, "ReactiveSequence")
+            ElementTree.SubElement(reuse, "ScriptCondition", code="physical_path_current")
+            goal_updated = ElementTree.SubElement(reuse, "Inverter")
+            ElementTree.SubElement(goal_updated, "GlobalUpdatedGoal")
+            ElementTree.SubElement(reuse, "IsPathValid", path="{path}")
+            compute = ElementTree.SubElement(check, "Sequence")
+            compute.append(plan)
+            ElementTree.SubElement(compute, "Script", code="physical_path_current := true")
+            rate[:] = [check]
+            attempt[0].set("code", attempt[0].get("code") + "; physical_path_current := false")
 
 
-def physical_backup_actions(profile_path="", *, stop_polygons=None, turn_slow=None):
+def physical_backup_actions(profile_path="", *, stop_polygons=None, turn_slow=None, low_resource=False):
     from ament_index_python.packages import get_package_share_directory
     source = (Path(get_package_share_directory("nav2_bt_navigator")) / "behavior_trees"
               / "navigate_to_pose_w_replanning_and_recovery.xml")
     tree = ElementTree.parse(source)
-    rewrite_backup_tree(tree, geometry_aware=bool(profile_path))
+    rewrite_backup_tree(tree, geometry_aware=bool(profile_path), low_resource=low_resource)
     scratch = TemporaryDirectory(prefix="rover-physical-nav-")
     output = Path(scratch.name) / "navigate_to_pose.xml"
     tree.write(output, encoding="utf-8", xml_declaration=True)
@@ -302,6 +326,11 @@ def nav2_actions(parameters, *, autostart=True, tree_path=None, geometry_aware=F
         ("nav2_velocity_smoother", "velocity_smoother", smoother_remaps),
         ("nav2_collision_monitor", "collision_monitor", []),
     )
+    if directional_planner:
+        # Both path smoothing and generic motion behaviors are unused by
+        # the geometry-aware tree. Keep planner_server for its costmap
+        # and IsPathValid service and velocity_smoother for commands.
+        servers = tuple(server for server in servers if server[1] not in {"smoother_server", "behavior_server"})
     if calibration:
         # Keep the local costmap publishing the FootprintApproach polygon.
         # Omit goal dispatch, planning and recovery during supervised pulses.

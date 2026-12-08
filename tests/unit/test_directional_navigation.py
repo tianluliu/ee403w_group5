@@ -165,3 +165,17 @@ class DirectionalNavigationTests(unittest.TestCase):
     def test_expired_production_budget_is_a_timeout_not_geometric_rejection(self):
         path, reason = self.plan((0., 0., 0.), (1., 0., 0.), deadline=time.monotonic() - 0.01)
         self.assertEqual((path, reason), ([], "search_deadline"))
+
+
+    def test_fixed_warmup_fills_lattice_kernels_without_building_map_masks(self):
+        planner = DirectionalPlanner(self.grid, self.profile, self.forward, self.turns)
+        planner.warm_lattice()
+        misses = _kernel.cache_info().misses
+        self.assertEqual(planner._moves, {})
+        self.assertEqual(planner._rotations, {})
+        fresh_map = DirectionalPlanner(self.grid, self.profile, self.forward, self.turns)
+        for h in range(len(HEADINGS)):
+            fresh_map._move_mask(h)
+            fresh_map._rotate_mask(h, -1)
+            fresh_map._rotate_mask(h, 1)
+        self.assertEqual(_kernel.cache_info().misses, misses)

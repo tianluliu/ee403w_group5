@@ -4,6 +4,18 @@ Software baseline: `d0dce8b` (`Add autonomous frontier exploration`).
 
 This document summarizes what the repository currently does and what remains for physical integration.
 
+## Low-resource physical launch after directional-03
+
+The Pi replay reached its first frontier and confirmed STOP/DISARM
+with zero contacts. The subsequent powered run cancelled FollowPath
+when a periodic replan failed the initial whole-spin clearance
+check. A later encoder gap caused a separate stale-recovery stop.
+The candidate warms fixed directional geometry before autonomous
+readiness and reuses valid paths. It still checks path validity,
+keeps independent collision protection and preserves the approved V5
+profile. See the [low-resource demonstration procedure](../PHYSICAL_DEPLOYMENT.md#low-resource-demonstration-after-directional-03).
+Physical acceptance remains pending.
+
 ## Directional planner performance after directional-02
 
 The prior directional candidate hit the 0.9 s search deadline in

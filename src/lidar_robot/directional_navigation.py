@@ -216,15 +216,25 @@ class DirectionalPlanner:
                     return False
         return True
 
+    def _move_kernels(self, h):
+        angle, dx, dy = HEADINGS[h]
+        distance = self.grid.resolution * math.hypot(dx, dy)
+        return (
+            _kernel(self.forward_hold, angle, self.grid.resolution, distance),
+            _kernel(self._straight_stop, angle, self.grid.resolution, distance),
+        )
+
     def _move_mask(self, h):
         if h not in self._moves:
-            angle, dx, dy = HEADINGS[h]
-            distance = self.grid.resolution * math.hypot(dx, dy)
-            self._moves[h] = self._mask(
-                _kernel(self.forward_hold, angle, self.grid.resolution, distance),
-                _kernel(self._straight_stop, angle, self.grid.resolution, distance),
-            )
+            self._moves[h] = self._mask(*self._move_kernels(h))
         return self._moves[h]
+
+    def warm_lattice(self):
+        """Compile only the fixed lattice geometry, independent of occupancy."""
+        for h, (angle, _, _) in enumerate(HEADINGS):
+            self._move_kernels(h)
+            for direction in (-1, 1):
+                self._turn_kernels(angle, HEADINGS[(h + direction) % len(HEADINGS)][0])
 
     def _turn_kernels(self, start, end):
         direction = heading_delta(start, end)

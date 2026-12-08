@@ -660,6 +660,10 @@ class ExplorerNode(Node):
         return not self._physical_blockers()
 
     def _evaluate_profiled(self):
+        if not self._tf_diagnostics and self._evaluation_pub.get_subscription_count() == 0:
+            self._evaluation_stages = None
+            self._evaluate()
+            return
         started = time.perf_counter()
         previous_start = self._last_physical_evaluation_start
         self._last_physical_evaluation_start = started
@@ -676,7 +680,7 @@ class ExplorerNode(Node):
         })))
 
     def _frontier_stage(self, name, work, *args, **kwargs):
-        if self._evaluation_pub is None:
+        if self._evaluation_pub is None or self._evaluation_stages is None:
             return work(*args, **kwargs)
         started = time.perf_counter()
         result = work(*args, **kwargs)
@@ -1528,6 +1532,8 @@ class ExplorerNode(Node):
         clusters,
         usable,
     ) -> None:
+        if self._marker_pub.get_subscription_count() == 0:
+            return
         markers = MarkerArray()
 
         clear = Marker()

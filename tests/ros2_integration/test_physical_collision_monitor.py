@@ -33,9 +33,11 @@ try:
     from robot_bringup.physical import rewrite_backup_tree
     from std_msgs.msg import String
     from nav2_msgs.msg import CollisionMonitorState
+    from nav2_msgs.srv import IsPathValid
     from rclpy.node import Node
     from rclpy.parameter import Parameter
     from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+    from rclpy.task import Future
     from sensor_msgs.msg import LaserScan
     from tf2_msgs.msg import TFMessage
     HAVE_ROS = True
@@ -569,7 +571,7 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         nav_prefix = Path(get_package_prefix("nav2_bt_navigator"))
         nav_share = Path(get_package_share_directory("nav2_bt_navigator"))
         tree = ElementTree.parse(nav_share / "behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml")
-        rewrite_backup_tree(tree, geometry_aware=True)
+        rewrite_backup_tree(tree, geometry_aware=True, low_resource=True)
         tree_file = Path(work.name) / "nav_tree.xml"
         tree.write(tree_file)
         nav_settings = yaml.safe_load(config)["bt_navigator"]
@@ -585,19 +587,35 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         target.pose.position.x = 2.0
         target.pose.orientation.w = 1.0
         planner_starts = []
+        validity_checks = []
+        invalidate_next_path = False
+        finish_following = None
 
         def plan(handle):
             planner_starts.append(time.monotonic())
             handle.succeed()
             return ComputePathToPose.Result(path=PathMessage(header=target.header, poses=[target]))
 
-        def follow(handle):
+        async def follow(handle):
+            if finish_following is not None:
+                await finish_following
+                handle.succeed()
+                return FollowPath.Result()
             if pose[0] < -0.14:
                 handle.succeed()
                 return FollowPath.Result()
             handle.abort()
             return FollowPath.Result(error_code=FollowPath.Result.FAILED_TO_MAKE_PROGRESS)
 
+        def path_valid(_request, response):
+            nonlocal invalidate_next_path
+            response.is_valid = not invalidate_next_path
+            validity_checks.append(response.is_valid)
+            invalidate_next_path = False
+            return response
+
+        validity = node.create_service(IsPathValid, "is_path_valid", path_valid)
+        self.addCleanup(node.destroy_service, validity)
         planner = ActionServer(node, ComputePathToPose, "compute_path_to_pose", plan)
         self.addCleanup(planner.destroy)
         controller = ActionServer(node, FollowPath, "follow_path", follow)
@@ -657,6 +675,27 @@ class PhysicalCollisionMonitorTests(unittest.TestCase):
         self.assertEqual(result.result().status, GoalStatus.STATUS_SUCCEEDED)
         self.assertGreaterEqual(len(planner_starts) - plans_before, 2)
         pose[0] = 0.0
+
+        # A valid route is reused while FollowPath runs. A changed obstacle
+        # can invalidate that route and force a replacement on the next check.
+        finish_following = Future()
+        checks_before = len(validity_checks)
+        sent = navigate.send_goal_async(NavigateToPose.Goal(pose=target))
+        pump(0.0, sent.done)
+        self.assertTrue(sent.result().accepted)
+        result = sent.result().get_result_async()
+        pump(0.0, lambda: len(validity_checks) >= checks_before + 2)
+        plans_before = len(planner_starts)
+        checks_before = len(validity_checks)
+        pump(0.0, lambda: len(validity_checks) >= checks_before + 2)
+        self.assertEqual(len(planner_starts), plans_before)
+        invalidate_next_path = True
+        pump(0.0, lambda: len(planner_starts) > plans_before)
+        self.assertIn(False, validity_checks[checks_before:])
+        finish_following.set_result(None)
+        pump(0.0, result.done)
+        self.assertEqual(result.result().status, GoalStatus.STATUS_SUCCEEDED)
+        finish_following = None
 
         for sign in (-1, 1):
             scene = [(-0.499, 0.0), (0.30, -sign * 0.46)]

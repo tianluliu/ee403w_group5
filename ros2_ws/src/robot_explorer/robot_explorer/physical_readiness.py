@@ -11,7 +11,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -48,6 +48,11 @@ class PhysicalReadiness(Node):
         self._buffer = Buffer()
         self._tf_listener = TransformListener(self._buffer, self)
         self._map_received = False
+        self._planner_warmed = not self.declare_parameter("require_planner_warmup", False).value
+        self._detailed_timing = self.declare_parameter("detailed_timing", True).value
+        if not self._planner_warmed:
+            self.create_subscription(Bool, "/physical/planner_ready", self._on_planner_ready,
+                                     QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self._map_sub = self.create_subscription(
             OccupancyGrid, "/map", self._on_map,
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -67,6 +72,9 @@ class PhysicalReadiness(Node):
         self._odom_sub = self.create_subscription(
             Odometry, "/odom", lambda msg: self._sample("odom", msg), qos_profile_sensor_data)
         self._timer = self.create_timer(1.0, self._tick)
+
+    def _on_planner_ready(self, msg):
+        self._planner_warmed = msg.data
 
     def _on_map(self, msg):
         self._map_received = (msg.header.frame_id == "map"
@@ -130,35 +138,42 @@ class PhysicalReadiness(Node):
         scan_tf = {}
         if scan_stamp:
             at_scan = Time(nanoseconds=scan_stamp, clock_type=now.clock_type)
+            scan_edges = [*_EDGES, ("odom", "laser"), ("map", "laser")] if self._detailed_timing else (
+                ("odom", "laser"),)
             scan_tf = {
                 f"{parent}->{child}": self._lookup(parent, child, at_scan, scan_errors) is not None
-                for parent, child in [*_EDGES, ("odom", "laser"), ("map", "laser")]
+                for parent, child in scan_edges
             }
         waiting = localization_blockers(
             ages, edge_ages, scan_tf.get("odom->laser", False), self._map_received)
+        if not self._planner_warmed:
+            waiting.append("directional geometry warmup")
         if not self._update_lifecycle(not waiting, monotonic_now):
             waiting.append("Nav2 active")
         self.ready = not waiting
         payload = {
             "ready": self.ready, "waiting": waiting, "ros_now_ns": now.nanoseconds,
-            "message_stamp_ns": stamps,
             "message_age_s": {name: age for name, (age, _) in ages.items()},
             "last_receipt_age_s": {name: age for name, (_, age) in ages.items()},
-            "receipt_period_s": self._receipt_periods,
-            "message_age_at_receipt_s": {
-                name: (receipt_ns - stamps[name]) / 1e9
-                for name, (_, _, receipt_ns) in self._samples.items()
-            },
-            "latest_tf_stamp_ns": edge_stamps, "latest_tf_age_s": edge_ages,
-            "tf_available_at_scan_stamp": scan_tf,
-            "latest_tf_errors": latest_errors, "tf_errors_at_scan_stamp": scan_errors,
+            "latest_tf_age_s": edge_ages, "tf_available_at_scan_stamp": scan_tf,
         }
-        if scan_stamp:
-            payload["driver_scan_time_s"] = self._samples["scan"][0].scan_time
-            payload["latest_dynamic_tf_minus_scan_s"] = {
-                edge: (edge_stamps[edge] - scan_stamp) / 1e9
-                for edge in ("odom->base_link", "map->odom") if edge_stamps[edge] is not None
-            }
+        if self._detailed_timing:
+            payload.update({
+                "message_stamp_ns": stamps,
+                "receipt_period_s": self._receipt_periods,
+                "message_age_at_receipt_s": {
+                    name: (receipt_ns - stamps[name]) / 1e9
+                    for name, (_, _, receipt_ns) in self._samples.items()
+                },
+                "latest_tf_stamp_ns": edge_stamps, "latest_tf_errors": latest_errors,
+                "tf_errors_at_scan_stamp": scan_errors,
+            })
+            if scan_stamp:
+                payload["driver_scan_time_s"] = self._samples["scan"][0].scan_time
+                payload["latest_dynamic_tf_minus_scan_s"] = {
+                    edge: (edge_stamps[edge] - scan_stamp) / 1e9
+                    for edge in ("odom->base_link", "map->odom") if edge_stamps[edge] is not None
+                }
         self._publisher.publish(String(data=json.dumps(payload)))
         summary = (("Physical graph ready: /scan, /odom, odom->base_link, base_link->laser, "
                     "SLAM /map, map->odom, map->base_link and Nav2 active; Explorer AUTONOMOUS")

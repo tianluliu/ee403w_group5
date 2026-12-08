@@ -1292,3 +1292,126 @@ launching the existing supervised startup procedure. Keep
 `decision_period_s:=3.0`, the local 180° LiDAR setting, and the
 installed V5 profile. Reuse the ten calibration receipts and the
 existing Uno firmware.
+
+## Low-resource demonstration after directional-03
+
+The powered run accepted a 28-pose route and began its initial turn.
+A periodic directional replan rejected the route at 1796724696.056
+with `spin_obstructed_or_incomplete_scan`. The nearest scan return was
+about 0.8035 m, inside the 0.8048 m whole-spin clearance check. Nav2
+cancelled FollowPath 39 ms later. The later retreat failure was a
+separate stale-input stop. The bag shows a 190 ms odometry TF gap and
+an odometry TF age of 209 ms at the `stale_during_sweep` decision,
+above the 150 ms deadline. STOP/DISARM was confirmed. The reported
+recovery undervoltage overlaps the encoder gap. The local kernel log
+copy was empty, so the recording does not establish what caused the gap.
+
+The approved V5 launch now prepares the fixed geometry kernels while
+stationary. Readiness waits for warmup and all existing sensor, TF and
+lifecycle checks. Nav2 checks the current path against the global
+costmap at 2 Hz. It requests a new plan for a new goal, an invalid path
+or after recovery. The controller and independent collision monitor
+continue checking motion at their existing rates. The launch omits
+the unused generic behavior and path-smoothing servers. It keeps the
+velocity smoother, physical recovery and global costmap server.
+Detailed motion tracing stays off unless explicitly enabled.
+
+### Software verification
+
+| Single-core ARM Jazzy replay | Planner requests | Result |
+|---|---:|---|
+| Recorded startup | 3 (previously 62) | First frontier at 1.116 m and confirmed STOP/DISARM |
+| Recorded corner | 3 | Goal reached after a 0.153 m retreat |
+| Mirrored recorded corner | 3 | Goal reached after a 0.151 m retreat |
+| Offset corner | 2 | Goal reached without retreat |
+
+All four ended stationary with zero detected contacts. Max startup
+planning latency was 77 ms across its three requests. The Mac and
+Jazzy unit suites each passed 510 tests. All 18 Jazzy integration tests
+passed, as did the approved-profile retest. The integration test
+checks that a valid route is reused and an invalid route is replanned.
+These runs exercised the software on the ARM VM. The new candidate
+still needs a supervised test on the Pi.
+
+### Incremental update
+
+With the rover stopped, push from the Mac and fast-forward the Pi
+checkout. Retain the local configuration, approved V5 profile and
+existing Arduino firmware. Run the suites with motor power disconnected.
+
+```bash
+# Mac
+cd ~/Documents/ee403w_physical_integration
+git push origin codex/physical-robot-integration
+```
+
+```bash
+# Pi
+cd ~/ee403w_hardware_feedback
+git switch codex/physical-robot-integration
+git pull --ff-only origin codex/physical-robot-integration
+source /opt/ros/jazzy/setup.bash
+(cd ros2_ws && colcon build --symlink-install --packages-select robot_base_bridge robot_bringup robot_explorer)
+source ros2_ws/install/setup.bash
+export LIDAR_ROBOT_ROOT="$PWD" PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+export ROS_DOMAIN_ID=83 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export EE403W_VALIDATED_GEOMETRY_FILE="$HOME/.config/ee403w/validated-geometry-v5.json"
+unset ROS_STATIC_PEERS EE403W_PHYSICAL_MOTION_TRACE
+./scripts/test.sh all
+EE403W_RECOVERY_TEST_PROFILE="$EE403W_VALIDATED_GEOMETRY_FILE" \
+  python3 -m unittest discover -s tests/ros2_integration -p test_physical_collision_monitor.py -v
+```
+
+### One supervised demonstration
+
+Keep Foxglove and other live visualization closed on the Pi. With
+motor power disconnected, start the preview below. Check that the
+red Pi power LED stays on and that /scan, /odom and /map publish.
+Use a second terminal for `journalctl -kf` to watch for undervoltage.
+If undervoltage recurs, keep motor power disconnected and use the
+preview to demonstrate mapping. Stop the preview with Ctrl-C before
+starting the powered launch.
+
+```bash
+export RUN="$HOME/rover-runs/demo-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$RUN"
+printf '%s\n' "$RUN"
+set -o pipefail
+EE403W_WHEEL_FEEDBACK=1 ros2 launch robot_bringup physical_explore.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-preview.toml" \
+  enable_motion:=false autonomous:=false 2>&1 | tee "$RUN/preview.log"
+```
+
+In a second terminal, use the same sourced overlay, ROS environment and
+printed `RUN` directory. Record only the topics needed to confirm route
+selection, measured movement and safe stopping.
+
+```bash
+ros2 bag record -o "$RUN/bag" --topics \
+  /odom /collision_monitor_state /cmd_vel /physical/path_feasibility \
+  /physical/recovery /physical/encoders /physical/base_fault \
+  /physical/timing /exploration/complete /rosout
+```
+
+After explicit powered authorization, use a clear floor with room for
+the first turn and a spotter at the motor power disconnect. Keep the
+local 180° LiDAR configuration, V5 profile and 3 s explorer cadence.
+
+```bash
+EE403W_WHEEL_FEEDBACK=1 ros2 launch robot_bringup physical_explore.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
+  enable_motion:=true manual_slam_validated:=true autonomous:=true \
+  decision_period_s:=3.0 2>&1 | tee "$RUN/launch.log"
+```
+
+Expect `Fixed directional geometry ready` before graph readiness.
+Require a completed frontier with measured odometry progress, zero
+contacts and confirmed STOP/DISARM. Stop if the red power LED goes out,
+undervoltage is reported, or a sensor, encoder or motion fault occurs.
+Keep the following command ready in another terminal. If stopping
+cannot be confirmed immediately, disconnect motor power. Once stopped,
+end the launch and recorder with Ctrl-C.
+
+```bash
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```

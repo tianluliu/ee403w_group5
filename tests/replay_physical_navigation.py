@@ -136,6 +136,14 @@ def navigation_event(msg):
 
 node.create_subscription(String, '/physical/frontier_timing', navigation_event, 10)
 readiness = node.create_publisher(String, '/physical/timing', 1)
+planner_ready = False
+
+def on_planner_ready(msg):
+    global planner_ready
+    planner_ready = msg.data
+
+node.create_subscription(Bool, '/physical/planner_ready', on_planner_ready,
+                         QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
 
 def authorized(msg):
     global last_lease
@@ -334,7 +342,7 @@ backup_params.update({'hard_stop_'+k:v for k,v in stop.items()})
 nav=parameters['bt_navigator']['ros__parameters']
 share=Path(get_package_share_directory('nav2_bt_navigator'))
 tree=ET.parse(share/'behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml')
-rewrite_backup_tree(tree,geometry_aware=True)
+rewrite_backup_tree(tree, geometry_aware=True, low_resource=True)
 tree.write(work/'tree.xml')
 nav.update(wait_for_service_timeout=4000,default_nav_to_pose_bt_xml=str(work/'tree.xml'),navigators=['navigate_to_pose'],
            error_code_names=['compute_path_error_code','follow_path_error_code','backup_code_id'])
@@ -431,7 +439,7 @@ try:
                 l.range_max = 1.8
                 l.ranges = [distance if distance <= l.range_max else math.inf for distance in l.ranges]
             if exploring:
-                readiness.publish(String(data=json.dumps(dict(ready=now-started > 9, waiting=['startup'],
+                readiness.publish(String(data=json.dumps(dict(ready=planner_ready and now-started > 9, waiting=['startup'],
                         ros_now_ns=stamp.sec * 1_000_000_000 + stamp.nanosec))))
             scan.publish(l)
             if armed:
@@ -447,7 +455,7 @@ try:
         if now-last_log>2:
             last_log=now
             print('pose',*[round(x,3) for x in pose],v,flush=True)
-        if not exploring and sent is None and now-started>9 and client.server_is_ready():
+        if not exploring and sent is None and planner_ready and now-started>9 and client.server_is_ready():
             goal=NavigateToPose.Goal()
             goal.pose.header.frame_id='map'
             goal.pose.header.stamp=stamp
