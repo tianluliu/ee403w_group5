@@ -10,9 +10,11 @@ The final demo scope is manual operation and live SLAM. The dedicated
 launch keeps the physical sensor, motor, and collision-safety chain.
 The Mac GUI controls it over SSH. The [manual demo runbook](../MANUAL_DEMO.md)
 documents deployment and the motor-disabled fallback. The Pi successfully drove with the Mac WASD GUI and published SLAM
-to Foxglove. The follow-up separates SSH from GUI rendering, reports
-specific interruption causes and changes outer manual slowdown only.
-The follow-up awaits a supervised Pi retest.
+to Foxglove. The current manual update uses only the validated maximum WASD
+requests, preserves collision-checked zero commands during holds,
+and separates the transport watchdog from movement-proof age.
+The full-stack simulation passed. The update awaits a supervised
+Pi retest.
 
 ## Low-resource physical launch after directional-03
 

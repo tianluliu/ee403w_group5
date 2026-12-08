@@ -24,8 +24,7 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
-from lidar_robot.manual_control import CHALLENGE_S, DEADMAN_S, SOCKET_PATH, STOP_REASONS, TICK_S, ManualSession
-from lidar_robot.wheel_feedback import MIN_FORWARD_MPS, MIN_REVERSE_MPS
+from lidar_robot.manual_control import DEADMAN_S, SOCKET_PATH, STOP_REASONS, TICK_S, ManualSession
 
 
 class PowerMonitor:
@@ -84,7 +83,7 @@ class ManualReceiver(Node):
         self.peer = None
         self.buffer = self.pending = b""
         self.pending_since = 0.0
-        self.next_challenge = self.next_status = 0.0
+        self.next_status = 0.0
         self.max_graph_ms = 0.0
         self.last_rejection_log = 0.0
         self.peer_stop = ""
@@ -92,6 +91,8 @@ class ManualReceiver(Node):
         self.prepare_call = self.stop_call = None
         self.prepare_due = self.stop_due = 0.0
         self.stop_confirmed = True
+        self.stop_after_pending = False
+        self.prepared_after_ns = 0
         self.note = "Disarmed. Click Enable motors to prepare."
         self.route_ok = False
         self.fault = ""
@@ -134,12 +135,11 @@ class ManualReceiver(Node):
                 and 0.999 <= math.hypot(q.z, q.w) <= 1.001):
             now = time.monotonic()
             if self.odom and self.session.state != "disarmed":
-                previous_stamp, received, _ = self.odom
+                previous_stamp, received = self.odom
                 delta = (_stamp_ns(msg.header.stamp) - _stamp_ns(previous_stamp)) / 10**9
                 if not 0 < delta < DEADMAN_S or now - received >= DEADMAN_S:
                     self._halt("Encoder odometry gap. Enable again after inspection.")
-            self.odom = (msg.header.stamp, now,
-                         [pose.position.x, pose.position.y, math.atan2(2*q.w*q.z, 1 - 2*q.z*q.z)])
+            self.odom = (msg.header.stamp, now)
         else:
             self.odom = None
 
@@ -149,6 +149,8 @@ class ManualReceiver(Node):
 
     def _collision(self, msg):
         self.collision = msg.polygon_name or "Clear"
+        if self.collision == "invalid source" and any(self.published):
+            self._halt("Collision Monitor scan or TF unavailable")
 
     def _fault(self, msg):
         self.fault = msg.data
@@ -159,9 +161,11 @@ class ManualReceiver(Node):
         self.mcu_received = time.monotonic()
         if data.get("error"):
             self.fault = data["error"]
-        if (self.session.state == "enabled" and
-                (data.get("encoder_hold") or data.get("session_revoke_reason") == "stale_cmd_without_lease")):
-            self._halt("Base reported a command or encoder freshness hold")
+        if self.session.state == "enabled" and data.get("diagnostic_stamp_ns", 0) >= self.prepared_after_ns:
+            if data.get("encoder_hold"):
+                self._halt("Base encoder reply hold")
+            elif data.get("session_revoke_reason") == "stale_cmd_without_lease":
+                self._halt("Base final velocity became stale")
 
     def _poll_route(self):
         while not self.route_done.is_set() and rclpy.ok(context=self.context):
@@ -223,11 +227,18 @@ class ManualReceiver(Node):
 
     def _send_stop(self):
         self.stop_confirmed = False
-        if self.stop_call is None and self.stop.service_is_ready():
+        if self.stop_call is None:
             self.stop_call = self.stop.call_async(Trigger.Request())
             self.stop_due = time.monotonic() + 1.0
 
-    def _halt(self, reason):
+    def _halt(self, reason, *, force=False):
+        if self.session.state == "disarmed" and not force:
+            if self.stop_call is not None or (self.stop_confirmed and self.prepare_call is None):
+                return
+        if self.stop_call is not None:
+            if force:
+                self.stop_after_pending = True
+            return
         self.session.stop()
         self.note = reason
         self.next_status = 0.0
@@ -253,10 +264,16 @@ class ManualReceiver(Node):
             if response.success:
                 self.mcu = "DISARMED"
             self.get_logger().info(self.note)
+            if self.stop_after_pending:
+                self.stop_after_pending = False
+                self._send_stop()
         elif self.stop_call is not None and now >= self.stop_due:
             self.stop_call.cancel()
             self.stop_call = None
             self.note += " | DISARM unconfirmed"
+            if self.stop_after_pending:
+                self.stop_after_pending = False
+                self._send_stop()
         if self.prepare_call is not None and self.prepare_call.done():
             response = self.prepare_call.result()
             self.prepare_call = None
@@ -265,8 +282,9 @@ class ManualReceiver(Node):
                 self.session.state = "enabled"
                 self.note = "Ready. Uno arms on a permitted nonzero command."
             else:
-                # A late prepare may have completed after a STOP request.
-                self._halt("Preparation cancelled or refused: " + response.message)
+                # A late successful prepare can leave the base ready after STOP.
+                self._halt("Preparation cancelled or refused: " + response.message,
+                           force=response.success)
         elif self.prepare_call is not None and now >= self.prepare_due and self.session.state == "preparing":
             self._halt("Preparation timed out. Restart if DISARM cannot be confirmed.")
 
@@ -275,7 +293,7 @@ class ManualReceiver(Node):
             self._halt(reason)
         previous = self.session.rejection
         event = self.session.receive(message, now)
-        if message.get("token") is not None and self.session.rejection:
+        if self.session.rejection and self.session.rejection != previous:
             if now - self.last_rejection_log >= 1.0 and (self.session.state != "disarmed" or not previous):
                 self.last_rejection_log = now
                 self.get_logger().warning(f"Manual heartbeat rejected: {self.session.rejection}")
@@ -289,6 +307,7 @@ class ManualReceiver(Node):
                 self.note = blocker or "Waiting for the base or confirmed DISARM"
                 return
             self.session.state = "preparing"
+            self.prepared_after_ns = self.get_clock().now().nanoseconds
             self.prepare_call = self.prepare.call_async(Trigger.Request())
             self.prepare_due = now + 1.0
             self.note = "Preparing at rest"
@@ -297,19 +316,20 @@ class ManualReceiver(Node):
         command = self.published
         safe = self.safe_command if now - self.safe_at < DEADMAN_S else (0.0, 0.0)
         collision = self.collision
-        if any(command) and collision.startswith("VelocityPolygon"):
-            if "HardStop" in collision:
-                collision = "Obstacle HardStop"
-            elif 0 < safe[0] < MIN_FORWARD_MPS or -MIN_REVERSE_MPS < safe[0] < 0:
-                collision = "Obstacle slowdown below drive minimum"
-            else:
-                collision = "Obstacle slowdown"
-        elif any(command) and collision == "FootprintApproach":
+        if collision == "VelocityPolygonHardStop":
+            collision = "Obstacle HardStop"
+        elif collision == "FootprintApproach":
             collision = "Obstacle approach protection"
+        elif collision == "invalid source":
+            collision = "Collision Monitor scan or TF unavailable"
+        elif any(safe):
+            collision = "Clear"
+        elif any(command):
+            collision = "Safety output held at zero"
         return {
             "state": self.session.state, "mcu": self.mcu if now - self.mcu_received < 2 else "Unknown",
             "command": command, "safe_command": safe, "note": self.note, "collision": collision,
-            "odom": self.odom[2] if self.odom else None, "fault": self.fault,
+            "fault": self.fault,
             "power": self.power.status(now), "blocker": self._blocker(now),
         }
 
@@ -322,7 +342,7 @@ class ManualReceiver(Node):
                 return
             self.buffer = self.pending = b""
             self.peer_stop = ""
-            self.next_challenge = self.next_status = 0.0
+            self.next_status = 0.0
         try:
             try:
                 chunk = self.peer.recv(4096)
@@ -344,9 +364,8 @@ class ManualReceiver(Node):
             if self.pending and now - self.pending_since >= DEADMAN_S:
                 self._disconnected("SSH relay telemetry pipe backpressure for 150 ms")
                 return
-            if not self.pending and now >= self.next_challenge:
+            if not self.pending:
                 stamp = time.monotonic()
-                self.next_challenge = now + CHALLENGE_S
                 packet = {"token": self.session.challenge(stamp)}
                 if now >= self.next_status:
                     self.next_status = now + 0.25
@@ -390,7 +409,11 @@ class ManualReceiver(Node):
             if reason:
                 self._halt(reason)
             else:
-                self._publish(self.session.command(now))
+                command = self.session.command(now)
+                if any(command) and self.collision == "invalid source":
+                    self._halt("Collision Monitor scan or TF unavailable")
+                else:
+                    self._publish(command)
         self.last_tick = now
 
     def destroy_node(self):

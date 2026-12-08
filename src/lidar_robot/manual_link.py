@@ -24,13 +24,13 @@ class ManualLink:
         self.closed = False
         self.reason = ""
         self.notice = ""
-        self.proof = (0.0, "", 0)
+        self.proof = (0.0, "")
         self.events = queue.SimpleQueue()
         self.arm = False
         threading.Thread(target=self._run, daemon=True).start()
 
-    def update(self, now, key, level):
-        self.proof = now, key, level
+    def update(self, now, key):
+        self.proof = now, key
 
     def request(self, event):
         if not self.closed:
@@ -69,7 +69,8 @@ class ManualLink:
         challenge_at = began
         buffer = b""
         error = ""
-        gui_stopped = ssh_stopped = False
+        fault_sent = False
+        last_challenge = last_reply = 0
         sinks = [stream, errors]
 
         def send(frame):
@@ -90,25 +91,28 @@ class ManualLink:
                     return
                 if event == "arm":
                     self.arm = True
-                else:
-                    if event != "idle":
-                        self.arm = False
+                    fault_sent = False
+                elif event == "idle":
+                    send({"event": "idle", "token": last_reply})
+                elif event != "gui_deadline" or not fault_sent:
+                    if event == "gui_deadline":
+                        fault_sent = True
+                    self.arm = False
                     send({"event": event})
-            proof_at, key, level = self.proof
+            proof_at, _ = self.proof
             proof_age = now - proof_at
-            if proof_age >= GUI_PROOF_S and not gui_stopped and self.connected:
-                self.arm = False
-                gui_stopped = True
-                self.notice = f"Mac GUI event-loop delay ({proof_age * 1000:.0f} ms). Enable again."
-                send({"event": "gui_deadline"})
-            elif proof_age < GUI_PROOF_S:
-                gui_stopped = False
-
-            if self.connected and now - challenge_at >= DEADMAN_S and not ssh_stopped:
-                self.arm = False
-                ssh_stopped = True
-                self.notice = "No challenge from Pi for 150 ms. Enable again once the link is responsive."
-                send({"event": "ssh_deadline"})
+            active = self.arm or (self.status or {}).get("state") in ("enabled", "preparing")
+            if active and self.connected and not fault_sent:
+                if proof_age >= GUI_PROOF_S:
+                    self.arm = False
+                    fault_sent = True
+                    self.notice = f"Mac GUI event-loop delay ({proof_age * 1000:.0f} ms). Enable again."
+                    send({"event": "gui_deadline"})
+                elif now - challenge_at >= DEADMAN_S:
+                    self.arm = False
+                    fault_sent = True
+                    self.notice = "No challenge from Pi for 150 ms. Enable again once the link is responsive."
+                    send({"event": "ssh_deadline"})
             if not self.connected and now - began > 8:
                 self.reason = f"SSH startup timed out. {error}"
                 return
@@ -138,21 +142,17 @@ class ManualLink:
                     self.status = packet["status"]
                 if "token" in packet:
                     token = packet["token"]
-            if token is None:
+            if token is None or token <= last_challenge:
                 continue
 
-            resumed = ssh_stopped
+            last_challenge = token
             self.connected = True
             challenge_at = time.monotonic()
-            ssh_stopped = False
-            # Drop any pending arm after a transport or GUI timeout.
-            if resumed or gui_stopped:
-                self.arm = False
-            proof_at, key, level = self.proof
+            proof_at, key = self.proof
             age_ms = math.ceil((time.monotonic() - proof_at) * 1000)
             if 0 <= age_ms < GUI_PROOF_S * 1000:
                 status = self.status or {}
-                send({"token": token, "key": key if status.get("state") == "enabled" and not resumed else "",
-                      "level": level, "arm": self.arm and status.get("state") == "disarmed",
-                      "gui_age_ms": age_ms})
+                send({"token": token, "key": key if status.get("state") == "enabled" and not fault_sent else "",
+                      "arm": self.arm and status.get("state") == "disarmed", "gui_age_ms": age_ms})
+                last_reply = token
                 self.arm = False

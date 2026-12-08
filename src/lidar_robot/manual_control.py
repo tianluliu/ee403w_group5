@@ -6,10 +6,8 @@ from pathlib import Path
 
 DEADMAN_S = 0.15
 TICK_S = 0.025
-CHALLENGE_S = 0.025
-GUI_PROOF_S = 0.075
-SPEEDS = ((0.025, 0.05), (0.020, 0.04), (0.08, 0.4))
-KEYS = {"w": (0, 1), "s": (1, -1), "a": (2, 1), "d": (2, -1)}
+GUI_PROOF_S = DEADMAN_S
+KEYS = {"w": (0.05, 0.0), "s": (-0.04, 0.0), "a": (0.0, 0.4), "d": (0.0, -0.4)}
 STOP_REASONS = {
     "stop": "Operator STOP",
     "focus_loss": "GUI focus lost",
@@ -21,16 +19,10 @@ STOP_REASONS = {
 SOCKET_PATH = Path.home() / ".ee403w-manual" / "control.sock"
 
 
-def velocity(key, level):
-    if type(key) is not str or type(level) is not int or level not in (0, 1):
-        raise ValueError("invalid manual intent")
-    if key == "":
-        return 0.0, 0.0
-    if key not in KEYS:
-        raise ValueError("unknown direction")
-    axis, sign = KEYS[key]
-    speed = sign * SPEEDS[axis][level]
-    return (0.0, speed) if axis == 2 else (speed, 0.0)
+def velocity(key):
+    if type(key) is not str or (key and key not in KEYS):
+        raise ValueError("invalid manual direction")
+    return KEYS.get(key, (0.0, 0.0))
 
 
 class ManualSession:
@@ -41,7 +33,7 @@ class ManualSession:
         self.state = "disarmed"
         self.intent = (0.0, 0.0)
         self.last = None
-        self.deadline = -math.inf
+        self.deadline = self.intent_until = -math.inf
         self.rejection = ""
         self.challenge_age_ms = None
         self.previous_axis = None
@@ -61,7 +53,7 @@ class ManualSession:
         self.state = "disarmed"
         self.intent = (0.0, 0.0)
         self.last = None
-        self.deadline = -math.inf
+        self.deadline = self.intent_until = -math.inf
 
     def receive(self, message, now):
         if not isinstance(message, dict):
@@ -70,21 +62,25 @@ class ManualSession:
             event = message["event"]
             if event in STOP_REASONS:
                 return event
-            if event == "idle":
+        if message.keys() == {"event", "token"} and message["event"] == "idle":
+            token = message["token"]
+            if type(token) is not int or not 0 <= token <= self.sequence:
+                raise ValueError("invalid idle sequence")
+            if token >= self.used:
+                self.used = token
                 self.intent = (0.0, 0.0)
-                self.used = self.sequence
-                return None
-        if message.keys() != {"token", "key", "level", "arm", "gui_age_ms"}:
+                self.intent_until = -math.inf
+            return None
+        if message.keys() != {"token", "key", "arm", "gui_age_ms"}:
             raise ValueError("unexpected manual message fields")
-        cmd = velocity(message["key"], message["level"])
+        cmd = velocity(message["key"])
         token, arm, gui_age = message["token"], message["arm"], message["gui_age_ms"]
         if (type(token) is not int or token <= 0 or type(arm) is not bool
                 or type(gui_age) is not int or not 0 <= gui_age < GUI_PROOF_S * 1000
                 or (arm and any(cmd))):
             raise ValueError("invalid manual token, authorization or GUI age")
         if token <= self.used:
-            self.rejection = "duplicate, out-of-order or invalidated challenge"
-            return None
+            return None  # A replay cannot change current intent, freshness or diagnostics.
         issued = next((stamp for seq, stamp in self.tokens if seq == token), None)
         if issued is None:
             self.rejection = "unknown challenge" if token > self.sequence else "challenge aged out"
@@ -99,7 +95,10 @@ class ManualSession:
         self.rejection = ""
         self.used = token
         self.last = now
-        self.deadline = deadline
+        self.deadline = now + DEADMAN_S
+        # Delayed valid replies keep the link authorized for the full receive
+        # window. Their motion proof still expires on the original bound.
+        self.intent_until = deadline
         if arm and self.state == "disarmed":
             return "prepare"
         if self.state == "enabled":
@@ -107,7 +106,7 @@ class ManualSession:
         return None
 
     def command(self, now):
-        if self.state != "enabled" or self.expired(now) or not any(self.intent):
+        if self.state != "enabled" or self.expired(now) or now >= self.intent_until or not any(self.intent):
             return (0.0, 0.0)
         axis = bool(self.intent[0])
         # The velocity smoother decelerates at 1 rad/s² with a 0.4 rad/s

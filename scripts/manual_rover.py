@@ -80,8 +80,8 @@ class Controller:
         self.held = set()
         self.connected = False
         self.last_note = ""
+        self.note = tk.StringVar()
         self.host = tk.StringVar(value="lidarbot.local")
-        self.speed = tk.IntVar(value=0)
         self.link = tk.StringVar(value="Disconnected")
         self.telemetry = tk.StringVar(value="Motor status unknown")
         self.warning = tk.StringVar()
@@ -97,11 +97,6 @@ class Controller:
         ttk.Button(panel, text="Disconnect", command=self.disconnect).grid(row=0, column=3)
         ttk.Label(panel, textvariable=self.link).grid(row=1, column=0, columnspan=4, sticky="w", pady=5)
         ttk.Button(panel, text="Enable motors", command=self.enable).grid(row=2, column=0, columnspan=2, sticky="w")
-        ttk.Label(panel, text="Speed").grid(row=2, column=2, sticky="e")
-        speed = ttk.Frame(panel)
-        speed.grid(row=2, column=3, sticky="w")
-        for label, level in (("Low", 0), ("Full", 1)):
-            ttk.Radiobutton(speed, text=label, value=level, variable=self.speed).pack(side="left")
         keypad = ttk.Frame(panel, padding=(0, 10))
         keypad.grid(row=3, column=0, columnspan=4)
         for key, label, row, col in (("w", "W  Forward", 0, 1), ("s", "S  Reverse", 1, 1),
@@ -118,9 +113,8 @@ class Controller:
             row=5, column=0, columnspan=4, sticky="w", pady=(8, 2))
         ttk.Label(panel, textvariable=self.warning, foreground="#991b1b", wraplength=470).grid(
             row=6, column=0, columnspan=4, sticky="w")
-        self.log = tk.Text(panel, height=5, width=58, wrap="word", state="disabled", takefocus=False)
-        self.log.grid(row=7, column=0, columnspan=4, sticky="nsew", pady=(8, 0))
-        panel.rowconfigure(7, weight=1)
+        ttk.Label(panel, textvariable=self.note, wraplength=470).grid(
+            row=7, column=0, columnspan=4, sticky="w", pady=(8, 0))
         window.bind("<KeyPress>", self.key_press)
         window.bind("<KeyRelease>", self.key_release)
         window.bind("<FocusOut>", lambda _: window.after_idle(self.check_focus))
@@ -133,12 +127,7 @@ class Controller:
         if not message or message == self.last_note:
             return
         self.last_note = message
-        self.log.configure(state="normal")
-        self.log.insert("end", message + "\n")
-        if int(self.log.index("end-1c").split(".")[0]) > 65:
-            self.log.delete("1.0", "11.0")
-        self.log.see("end")
-        self.log.configure(state="disabled")
+        self.note.set(message)
 
     def connect(self):
         if self.transport and not self.transport.closed:
@@ -155,7 +144,7 @@ class Controller:
 
     def _write(self, data):
         if self.transport:
-            self.transport.update(time.monotonic(), "", self.speed.get())
+            self.transport.update(time.monotonic(), "")
             self.transport.request(data["event"])
 
     def _clear_control(self):
@@ -245,12 +234,10 @@ class Controller:
         self.state = status["state"]
         self.arm = False
         linear, angular = status["command"]
-        odom = status["odom"]
-        pose = f"x {odom[0]:+.2f} m   y {odom[1]:+.2f} m   yaw {odom[2]:+.2f} rad" if odom else "Odometry unavailable"
         safe_v, safe_w = status["safe_command"]
         self.telemetry.set(f"Uno {status['mcu']}  |  Session {self.state}\n"
                            f"Command {linear:+.3f} m/s  {angular:+.2f} rad/s\n"
-                           f"Collision output {safe_v:+.3f} m/s  {safe_w:+.2f} rad/s  |  {status['collision']}\n{pose}")
+                           f"Collision output {safe_v:+.3f} m/s  {safe_w:+.2f} rad/s  |  {status['collision']}")
         warnings = (status["fault"], status["blocker"], status["power"])
         self.warning.set("  ".join(dict.fromkeys(item for item in warnings if item and item != "OK")))
         self.add_log(status["note"])
@@ -281,8 +268,7 @@ class Controller:
                     self._update_status(status)
                 self.check_focus()
             if not link.closed:
-                # A slow callback cannot make older input appear fresh.
-                link.update(now, self.keys.key if self.connected else "", self.speed.get())
+                link.update(now, self.keys.key if self.connected else "")
         self.last_ui = now
         self.window.after(20, self.poll)
 

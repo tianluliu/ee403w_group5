@@ -51,7 +51,10 @@ def _actions(context):
              parameters=[{"track_width_m": cfg.drivetrain.track_width_m, "geometry_profile": profile_path}]),
         Node(package="nav2_collision_monitor", executable="collision_monitor", name="collision_monitor",
              parameters=[params, {"FootprintApproach.points": footprint,
-                                  "VelocityPolygonSlow.slowdown_ratio": 0.50}]),
+                                  "polygons": ["VelocityPolygonHardStop", "FootprintApproach"],
+                                  # Jazzy otherwise stops publishing fresh zeros after two seconds.
+                                  # This affects only zero output, not any freshness watchdog.
+                                  "stop_pub_timeout": 86400.0}]),
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="manual_lifecycle",
              parameters=[{"autostart": True, "node_names": ["velocity_smoother", "collision_monitor"]}]),
         Node(package="robot_base_bridge", executable="manual_receiver"),

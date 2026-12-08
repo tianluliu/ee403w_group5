@@ -356,6 +356,7 @@ class PhysicalBase(Node):
         if not self._session.active or command is None or entering_zero or now >= self._next_drive_ms:
             if command is None and (self._session.ready or self._session.active):
                 self._session_revoke_reason = "stale_cmd_without_lease"
+                self.get_logger().warning("Final velocity expired; stopping and disarming the base")
             drive = self._session.update(
                 command,
                 still_fresh=lambda: (
@@ -428,6 +429,7 @@ class PhysicalBase(Node):
         self._tf.sendTransform(transform)
 
     def _publish_diagnostics(self):
+        diagnostic_stamp = self.get_clock().now().nanoseconds
         if not self._fault:
             try:
                 self._status = self._bridge.stat()
@@ -449,6 +451,7 @@ class PhysicalBase(Node):
             "last_cmd_angular": last_twist.angular if last_twist is not None else None,
             "zero_due_to_stale_cmd": self._zero_due_to_stale_cmd,
             "session_revoke_reason": self._session_revoke_reason,
+            "diagnostic_stamp_ns": diagnostic_stamp,
             "device": self._cfg.serial.arduino_port,
             "encoder_snapshot": asdict(self._sample),
             "encoder_hold": self._encoder_hold_since_ms is not None,

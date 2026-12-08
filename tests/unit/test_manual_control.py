@@ -17,18 +17,16 @@ class ManualControlTests(unittest.TestCase):
     def setUp(self):
         self.session = ManualSession()
 
-    def send(self, now, key="", level=0, arm=False):
+    def send(self, now, key="", arm=False):
         token = self.session.challenge(now)
-        return self.session.receive(dict(token=token, key=key, level=level, arm=arm, gui_age_ms=0), now)
+        return self.session.receive(dict(token=token, key=key, arm=arm, gui_age_ms=0), now)
 
-    def test_directions_and_validated_speed_choices(self):
-        self.assertEqual([velocity(key, 0) for key in "wsad"],
-                         [(0.025, 0), (-0.020, 0), (0, 0.08), (0, -0.08)])
-        self.assertEqual([velocity(key, 1) for key in "wsad"],
+    def test_directions_use_validated_maximums(self):
+        self.assertEqual([velocity(key) for key in "wsad"],
                          [(0.05, 0), (-0.04, 0), (0, 0.4), (0, -0.4)])
-        for key, speed in [("w", 2), ("x", 0), ("w", False), ("w", float("nan"))]:
+        for key in ["x", False, float("nan")]:
             with self.assertRaises(ValueError):
-                velocity(key, speed)
+                velocity(key)
 
     def test_fresh_intent_and_deliberate_authorization(self):
         self.send(1.0, "w")
@@ -36,7 +34,7 @@ class ManualControlTests(unittest.TestCase):
         self.assertEqual(self.send(1.1, arm=True), "prepare")
         self.session.state = "enabled"
         self.send(1.11, "w")
-        self.assertEqual(self.session.command(1.12), (0.025, 0))
+        self.assertEqual(self.session.command(1.12), (0.05, 0))
         self.assertEqual(self.session.command(1.11 + DEADMAN_S + 0.001), (0, 0))
         self.session.stop()
         self.send(1.3, "w")
@@ -45,41 +43,59 @@ class ManualControlTests(unittest.TestCase):
     def test_idle_and_stop_invalidate_buffered_intents(self):
         self.session.state = "enabled"
         self.send(1, "w")
-        token = self.session.challenge(1.01)
-        self.session.receive({"event": "idle"}, 1.02)
-        self.session.receive(dict(token=token, key="w", level=1, arm=False, gui_age_ms=0), 1.03)
-        self.assertEqual(self.session.command(1.03), (0, 0))
+        already_sent = self.session.used
+        outstanding = self.session.challenge(1.01)
+        idle = {"event": "idle", "token": already_sent}
+        self.session.receive(idle, 1.02)
+        self.session.receive(dict(token=already_sent, key="w", arm=False, gui_age_ms=0), 1.025)
+        self.assertEqual(self.session.command(1.025), (0, 0))
+        self.session.receive(dict(token=outstanding, key="w", arm=False, gui_age_ms=0), 1.03)
+        self.session.receive(idle, 1.035)
+        self.assertEqual(self.session.command(1.035), (0.05, 0))
         token = self.session.challenge(1.04)
         self.session.stop()
-        self.assertIsNone(self.session.receive(dict(token=token, key="", level=0, arm=True, gui_age_ms=0), 1.05))
+        self.assertIsNone(self.session.receive(dict(token=token, key="", arm=True, gui_age_ms=0), 1.05))
         self.assertEqual(self.session.state, "disarmed")
         token = self.session.challenge(1.1)
-        self.assertIsNone(self.session.receive(dict(token=token, key="", level=0, arm=True, gui_age_ms=0), 1.26))
+        self.assertIsNone(self.session.receive(dict(token=token, key="", arm=True, gui_age_ms=0), 1.26))
 
     def test_aged_reply_cannot_renew_motion_or_preparation(self):
         token = self.session.challenge(10.0)
         self.session.state = "enabled"
-        msg = dict(token=token, key="w", level=1, arm=False, gui_age_ms=50)
+        msg = dict(token=token, key="w", arm=False, gui_age_ms=50)
         self.session.receive(msg, 10.03)
         self.assertEqual(self.session.command(10.09), (0.05, 0))
         self.assertEqual(self.session.command(10.105), (0, 0))
+        deadline = self.session.deadline
         self.session.receive(msg, 10.11)
-        self.assertIn("out-of-order", self.session.rejection)
+        self.assertEqual(self.session.deadline, deadline)
+        self.assertFalse(self.session.rejection)
         self.session.stop()
         token = self.session.challenge(10.12)
-        late = dict(token=token, key="", level=1, arm=True, gui_age_ms=50)
+        late = dict(token=token, key="", arm=True, gui_age_ms=50)
         self.assertIsNone(self.session.receive(late, 10.225))
         self.assertIn("expired challenge", self.session.rejection)
         self.assertEqual(self.session.state, "disarmed")
 
+    def test_delayed_reply_holds_stale_motion_without_disarming_session(self):
+        self.session.state = "enabled"
+        token = self.session.challenge(2.0)
+        self.session.receive(dict(token=token, key="w", arm=False, gui_age_ms=0), 2.075)
+        self.assertEqual(self.session.command(2.149), (0.05, 0))
+        self.assertEqual(self.session.command(2.151), (0, 0))
+        self.assertFalse(self.session.expired(2.224))
+        self.send(2.22, "w")
+        self.assertEqual(self.session.command(2.23), (0.05, 0))
+        self.assertTrue(self.session.expired(2.371))
+
     def test_rotation_and_translation_wait_for_neutral(self):
         self.session.state = "enabled"
-        self.send(1.0, "a", 1)
+        self.send(1.0, "a")
         self.assertEqual(self.session.command(1), (0, 0.4))
         self.send(1.05, "w")
         self.assertEqual(self.session.command(1.05), (0, 0))
         self.send(1.46, "w")
-        self.assertEqual(self.session.command(1.46), (0.025, 0))
+        self.assertEqual(self.session.command(1.46), (0.05, 0))
 
     def test_gui_held_direction_release_and_focus_loss(self):
         module = gui_module()

@@ -12,8 +12,8 @@ the Pi and transfer it over SSH.
 
 ```bash
 cd ~/Documents/ee403w_physical_integration
-git bundle create ~/ee403w-manual-final.bundle f4b2964c6c5633dc8b41adf305e5dba60b934101..codex/physical-robot-integration
-scp ~/ee403w-manual-final.bundle robot@lidarbot.local:~/
+git bundle create ~/ee403w-wasd.bundle e0c063f1814b7971f022d58948ca496b46f1f3cc..codex/physical-robot-integration
+scp ~/ee403w-wasd.bundle robot@lidarbot.local:~/
 ```
 
 Use the updated Mac GUI with the updated Pi receiver. On the Pi, stop
@@ -24,8 +24,8 @@ save them separately before updating.
 ```bash
 cd ~/ee403w_hardware_feedback
 git status --short
-git bundle verify ~/ee403w-manual-final.bundle
-git fetch ~/ee403w-manual-final.bundle refs/heads/codex/physical-robot-integration
+git bundle verify ~/ee403w-wasd.bundle
+git fetch ~/ee403w-wasd.bundle refs/heads/codex/physical-robot-integration
 git merge --ff-only FETCH_HEAD
 
 source /opt/ros/jazzy/setup.bash
@@ -121,30 +121,24 @@ disarms the rover.
    leaves the Uno DISARMED. Click **Enable motors** with all direction
    controls released. It should say Ready after Arduino DISARM is
    acknowledged. Space must still report STOP/DISARM.
-2. With a spotter at the cutoff, test the lowest speed and clear
-   directions on a short supervised run. Hold **W** forward, **S**
-   reverse, **A** counterclockwise or **D** clockwise. Click-and-hold
-   buttons do the same. Releasing the control requests zero through
-   the existing deceleration limits. The GUI shows the request, actual
-   Collision Monitor output, and obstacle slowdown or HardStop. **Space** or the red **STOP**
-   button calls the base STOP/DISARM service immediately. **Escape**
-   stops and closes the GUI.
+2. With a spotter at the cutoff, make short holds in a clear area. **W**
+   requests 0.05 m/s forward, **S** requests 0.04 m/s reverse, **A**
+   requests 0.4 rad/s counterclockwise, and **D** requests 0.4 rad/s
+   clockwise. Click-and-hold buttons do the same. Release requests
+   zero through the existing deceleration limits and keeps the session
+   enabled. **Space** or **STOP** requests immediate STOP/DISARM.
+   **Escape** stops and closes the GUI.
 3. Verify STOP/DISARM after a brief hold, and again after focusing
-   Foxglove or clicking **Disconnect**. After stopping, reconnect and
-   enable deliberately if needed. Confirm that a stationary target in
-   the forward HardStop envelope prevents forward motion on a low
-   command. Place the target while stopped, with a person at the cutoff.
-4. For the demo, drive short legs and turn in place with room around the
-   rover. Watch the GUI for holds and faults. Low speed requests are
-   0.025 m/s forward, 0.020 m/s reverse, and 0.08 rad/s turning. Full
-   requests are 0.05 m/s, 0.04 m/s and 0.4 rad/s respectively. The
-   outer manual forward/turn slowdown band retains 50% of a request
-   and the outer reverse band retains 80%. Full forward slows to
-   0.025 m/s. Low forward can still hold below the drive minimum.
-   The GUI shows the resulting Collision Monitor output and the active
-   obstacle limit. If a forward HardStop holds the rover, try reverse
-   only with a clear retreat corridor. The turn envelope can still hold
-   either rotation.
+   Foxglove or disconnecting. Reauthorize explicitly after either
+   stop. With a target placed while stationary, confirm a forward
+   HardStop holds the rover and reverse is available with a clear
+   rear envelope. Use the cutoff if stopping is unconfirmed.
+4. Drive short legs and turn in place with room around the rover.
+   The GUI gives requested and permitted velocity plus obstacle or
+   fault status. HardStop and FootprintApproach decide whether a
+   direction can move. An obstacle outside those checks no longer
+   invokes the outer navigation slowdown. The approved turn envelope
+   can still hold either rotation.
 
 If the GUI loses heartbeat, network, or focus, the Pi revokes the
 manual session and requests STOP/DISARM. If the red power LED goes out,
@@ -177,14 +171,22 @@ If you started the dedicated Mac SSH connection, close it with
 ## Command and safety path
 
 The Pi publishes freshly stamped commands every 25 ms on a steady
-clock. SSH runs in a Mac background thread. It echoes Pi challenges
-only while it has recent evidence that Tk is servicing input. The Pi
-counts challenge transit and GUI proof age inside the existing 150 ms
-budget. The GUI stops on a 75 ms event-loop lapse. Pi command and
-watchdog deadlines are unchanged. ROS route queries run on a separate worker from the publisher. A timeout disarms the session.
-If SSH remains open, click Enable motors after resolving the reason.
-If SSH closes, click Connect, then Enable motors. Both paths require
-an explicit new authorization. Key release still sends neutral.
+clock. A reply must carry a fresh Pi challenge and GUI proof. The
+session has a 150 ms receive watchdog from the last valid reply.
+The shorter proof lifetime limits nonzero motion and requests zero
+if that proof runs out during jitter. A real GUI, receiver, encoder,
+or transport watchdog stop still requires deliberate reauthorization.
+Older replies cannot replace newer intent. Release fences replies
+already sent and leaves the session enabled. After confirmed
+DISARM, duplicate STOP reports leave the base stopped.
+
+Manual Collision Monitor keeps publishing fresh zero decisions during
+neutral or obstacle holds, while there is fresh upstream input.
+Its zero-output publication window is one day so Jazzy's old two-second
+suppression cannot turn a normal stop into a base command timeout
+during the session. Sensor/TF and command freshness deadlines remain
+in effect. If SSH remains open after a fault, resolve it and click
+Enable motors. If SSH closes, click Connect, then Enable motors.
 The command path is receiver → velocity smoother → V5 governor
 → Collision Monitor → physical base → Uno. The approved padded
 footprint is supplied directly to FootprintApproach. Existing
@@ -233,3 +235,31 @@ obstacle slowdowns and HardStops. Those logs did not record challenge
 ages, actual publisher intervals, or transport errors. A later idle
 network check saw 11–16 ms ICMP RTT across eight packets. It cannot
 attribute earlier interruptions.
+
+### Current WASD update
+
+The deployed e0c063f logs showed a stop 75 ms after its last accepted
+reply, with 75 ms round-trip time. The old calculation combined the
+age of that proof and the session watchdog. The logs also showed
+repeated STOP requests during SSH challenge gaps after confirmed
+DISARM. There were no encoder reply misses or encoder gap warnings
+in the base log for that run. The base's configured command TTL is
+250 ms. The old two-second Collision Monitor zero-output limit can
+trigger that timeout even while the receiver is healthy.
+
+The manual launch now keeps only the unchanged HardStop and
+FootprintApproach policies. Forward, reverse, and each turn continue
+to use their existing protected envelopes. This update leaves
+firmware, wheel feedback, power monitoring, and the autonomous
+configuration in place.
+
+The 25-second Jazzy streaming regression injected delayed and
+duplicate replies while exercising a slow route query. The simulated
+full stack retained authorization through a 3.2-second HardStop and
+a separate three-second key release, then confirmed emergency
+STOP/DISARM. Full forward and both full-speed turns passed in the
+former outer slowdown regions. Reverse remained available away from
+a front obstacle. Front and rear HardStop both returned exact zero.
+SLAM published a map, Foxglove received it, and map export produced
+YAML and PGM files. The new revision still needs the supervised Pi
+check above.

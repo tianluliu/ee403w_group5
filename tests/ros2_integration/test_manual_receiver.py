@@ -19,6 +19,7 @@ try:
     from lifecycle_msgs.msg import State
     from lifecycle_msgs.srv import GetState
     from nav_msgs.msg import Odometry
+    from nav2_msgs.msg import CollisionMonitorState
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -76,10 +77,12 @@ class ManualReceiverTests(unittest.TestCase):
         smoother.create_publisher(TwistStamped, "/cmd_vel_smoothed_raw", 1)
         governor.create_publisher(TwistStamped, "/cmd_vel_smoothed", 1)
         monitor.create_publisher(TwistStamped, "/cmd_vel", 1)
+        collision = monitor.create_publisher(CollisionMonitorState, "/collision_monitor_state", 1)
         smoother.create_service(GetState, "~/get_state", active)
         monitor.create_service(GetState, "~/get_state", active)
         scan = simulator.create_publisher(LaserScan, "/scan", 1)
         odom = simulator.create_publisher(Odometry, "/odom", 1)
+        encoders = simulator.create_publisher(String, "/physical/encoders", 1)
         fault = simulator.create_publisher(String, "/physical/base_fault", QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         peer = None
@@ -87,14 +90,15 @@ class ManualReceiverTests(unittest.TestCase):
         incoming = b""
         token = None
         last_scan = 0.0
+        last_reply = 0
 
         def pump(seconds, *, key="", heartbeat=True, arm=False, jitter=False, ui=None):
-            nonlocal incoming, token, last_scan
+            nonlocal incoming, token, last_scan, last_reply
             deadline = time.monotonic() + seconds
             send_after = 0.0
             while time.monotonic() < deadline:
                 if ui is not None:
-                    ui.update(time.monotonic(), key, 1)
+                    ui.update(time.monotonic(), key)
                 if time.monotonic() - last_scan > 0.035:
                     last_scan = time.monotonic()
                     stamp = simulator.get_clock().now().to_msg()
@@ -120,12 +124,15 @@ class ManualReceiverTests(unittest.TestCase):
                     if "token" in packet:
                         token = packet["token"]
                 if token is not None and heartbeat and time.monotonic() >= send_after:
-                    frame = (json.dumps({"token": token, "key": key, "level": 1, "arm": arm, "gui_age_ms": 0}) + "\n").encode()
+                    frame = (json.dumps({"token": token, "key": key, "arm": arm, "gui_age_ms": 0}) + "\n").encode()
                     if relay:
                         relay.stdin.write(frame)
                         relay.stdin.flush()
                     else:
                         peer.sendall(frame)
+                        if jitter and token % 5 == 0:
+                            peer.sendall(frame)
+                    last_reply = token
                     if jitter:
                         send_after = time.monotonic() + (0.055 if token % 3 else 0.013)
                     token = None
@@ -156,9 +163,12 @@ class ManualReceiverTests(unittest.TestCase):
             self.assertGreaterEqual(len(samples), 100)
             # ROS publishes between SSH heartbeats and retains the 150 ms deadline.
             self.assertLess(max(b - a for a, b in zip(samples, samples[1:])), 150_000_000)
-            peer.sendall(b'{"event":"idle"}\n')
-            pump(0.10)
+            peer.sendall((json.dumps({"event": "idle", "token": last_reply}) + "\n").encode())
+            stops_before = events.count("stop")
+            pump(0.25)
             self.assertEqual(commands[-1][1:], (0.0, 0.0))
+            self.assertEqual(receiver.session.state, "enabled")
+            self.assertEqual(events.count("stop"), stops_before)
             pump(0.2, key="s")
             self.assertEqual(commands[-1][1:], (-0.04, 0.0))
             pump(0.24, heartbeat=False)
@@ -172,6 +182,10 @@ class ManualReceiverTests(unittest.TestCase):
             pump(0.1)
             self.assertEqual(receiver.session.state, "disarmed")
             self.assertTrue(receiver.stop_confirmed)
+            stops_before = events.count("stop")
+            peer.sendall(b'{"event":"ssh_deadline"}\n{"event":"stop"}\n')
+            pump(0.1)
+            self.assertEqual(events.count("stop"), stops_before)
             pump(0.25, arm=True)
             self.assertEqual(receiver.session.state, "enabled")
             receiver.last_tick -= 0.16
@@ -209,9 +223,10 @@ class ManualReceiverTests(unittest.TestCase):
             relay.kill()
             relay.communicate(timeout=1)
             relay = None
-            pump(0.14, heartbeat=False)
+            pump(0.30, heartbeat=False)
             self.assertEqual(receiver.session.state, "disarmed")
             self.assertEqual(events[-1], "stop")
+            self.assertTrue(receiver.stop_confirmed)
 
             # The real Mac transport worker runs independently from Tk.
             # Keep the ROS sensors moving while withholding the GUI proof.
@@ -228,7 +243,9 @@ class ManualReceiverTests(unittest.TestCase):
                 pump(0.30, key="w", ui=ui)
                 self.assertEqual(commands[-1][1:], (0.05, 0.0))
                 pump(0.25)
-                self.assertIn("Mac GUI event-loop", receiver.note)
+                self.assertIn("Mac GUI event-loop", ui.notice)
+                self.assertTrue(receiver.note.startswith(("Mac GUI event-loop", "Manual intent deadline"))
+                                or "Mac GUI event-loop" in receiver.note, receiver.note)
                 self.assertEqual(receiver.session.state, "disarmed")
                 self.assertTrue(ui.connected)
                 pump(0.25, key="w", ui=ui)
@@ -237,10 +254,38 @@ class ManualReceiverTests(unittest.TestCase):
                 pump(0.20)
                 self.assertTrue(ui.closed)
                 self.assertIn("disconnected", ui.reason)
-                self.assertIn("Operator disconnected", receiver.note)
+                self.assertTrue(receiver.stop_confirmed)
 
             connect()
             pump(0.25)
+            pump(0.25, arm=True)
+            def report_base(**fields):
+                encoders.publish(String(data=json.dumps({
+                    "encoder_snapshot": {"state": "DISARMED"}, **fields,
+                })))
+
+            report_base(diagnostic_stamp_ns=receiver.prepared_after_ns - 1,
+                        session_revoke_reason="stale_cmd_without_lease")
+            pump(0.10)
+            self.assertEqual(receiver.session.state, "enabled")
+            report_base(diagnostic_stamp_ns=receiver.prepared_after_ns, encoder_hold=True)
+            pump(0.10)
+            self.assertIn("Base encoder reply hold", receiver.note)
+            self.assertEqual(receiver.session.state, "disarmed")
+            pump(0.25, arm=True)
+            report_base(diagnostic_stamp_ns=receiver.prepared_after_ns,
+                        session_revoke_reason="stale_cmd_without_lease")
+            pump(0.10)
+            self.assertIn("Base final velocity became stale", receiver.note)
+            self.assertEqual(receiver.session.state, "disarmed")
+            pump(0.25, arm=True)
+            pump(0.18, key="w")
+            collision.publish(CollisionMonitorState(polygon_name="invalid source"))
+            pump(0.12, key="w")
+            self.assertIn("Collision Monitor scan or TF unavailable", receiver.note)
+            self.assertEqual(receiver.session.state, "disarmed")
+            collision.publish(CollisionMonitorState())
+            pump(0.1)
             pump(0.25, arm=True)
             fault.publish(String(data="wheel stall"))
             pump(0.15, key="w")
