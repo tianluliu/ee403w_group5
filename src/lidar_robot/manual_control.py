@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 DEADMAN_S = 0.15
+LINK_DEADMAN_S = 0.35
 TICK_S = 0.025
 GUI_PROOF_S = DEADMAN_S
 KEYS = {"w": (0.05, 0.0), "s": (-0.04, 0.0), "a": (0.0, 0.4), "d": (0.0, -0.4)}
@@ -33,13 +34,13 @@ class ManualSession:
         }
         self.neutral_s = 0.45 if speed is None else max(
             0.45, speed.angular + 0.05, speed.forward / 0.3 + 0.05, speed.reverse / 0.3 + 0.05)
-        self.tokens = deque(maxlen=8)
+        self.tokens = deque(maxlen=16)
         self.sequence = 0
         self.used = 0
         self.state = "disarmed"
         self.intent = (0.0, 0.0)
         self.last = None
-        self.deadline = self.intent_until = -math.inf
+        self.deadline = self.intent_until = self.resume_after = -math.inf
         self.rejection = ""
         self.challenge_age_ms = None
         self.previous_axis = None
@@ -59,7 +60,12 @@ class ManualSession:
         self.state = "disarmed"
         self.intent = (0.0, 0.0)
         self.last = None
-        self.deadline = self.intent_until = -math.inf
+        self.deadline = self.intent_until = self.resume_after = -math.inf
+
+    def _hold_if_stale(self, now):
+        if any(self.intent) and now >= self.intent_until:
+            self.resume_after = max(self.resume_after, self.intent_until)
+            self.intent = (0.0, 0.0)
 
     def receive(self, message, now):
         if not isinstance(message, dict):
@@ -93,27 +99,37 @@ class ManualSession:
         if issued is None:
             self.rejection = "unknown challenge" if token > self.sequence else "challenge aged out"
             return None
-        # The challenge provides a Pi clock bound on work in flight. Charge
-        # the sender's GUI proof age as well, without synchronizing clocks.
-        deadline = issued + DEADMAN_S - gui_age / 1000
         self.challenge_age_ms = round((now - issued) * 1000, 1)
-        if now >= deadline:
-            self.rejection = f"expired challenge ({self.challenge_age_ms} ms round trip, {gui_age} ms GUI proof age)"
+        # A bounded round trip proves the live link. Use the issue time
+        # so buffered replies cannot renew the session beyond their age.
+        if now >= issued + LINK_DEADMAN_S:
+            self.rejection = f"expired link challenge ({self.challenge_age_ms} ms round trip)"
             return None
+        self._hold_if_stale(now)
         self.rejection = ""
         self.used = token
         self.last = now
-        self.deadline = now + DEADMAN_S
-        # Delayed valid replies keep the link authorized for the full receive
-        # window. Their motion proof still expires on the original bound.
-        self.intent_until = deadline
-        if arm and self.state == "disarmed":
+        self.deadline = issued + LINK_DEADMAN_S
+
+        # Earliest possible GUI sample, without synchronizing clocks.
+        # Preserve the original 150 ms bound for any nonzero command.
+        proof = issued - gui_age / 1000
+        self.intent_until = proof + DEADMAN_S
+        fresh = now < self.intent_until and proof >= self.resume_after
+        if arm and self.state == "disarmed" and fresh:
             return "prepare"
         if self.state == "enabled":
-            self.intent = cmd
+            if fresh:
+                self.intent = cmd
+                self.resume_after = -math.inf
+            else:
+                if now >= self.intent_until and (any(cmd) or any(self.intent)):
+                    self.resume_after = max(self.resume_after, self.intent_until)
+                self.intent = (0.0, 0.0)
         return None
 
     def command(self, now):
+        self._hold_if_stale(now)
         if self.state != "enabled" or self.expired(now) or now >= self.intent_until or not any(self.intent):
             return (0.0, 0.0)
         axis = bool(self.intent[0])

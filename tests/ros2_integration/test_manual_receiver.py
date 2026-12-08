@@ -188,7 +188,34 @@ class ManualReceiverTests(unittest.TestCase):
             self.assertEqual(events.count("stop"), stops_before)
             pump(0.2, key="s")
             self.assertEqual(commands[-1][1:], (-0.04, 0.0))
-            pump(0.24, heartbeat=False)
+            # Reproduce the field trace: a gap longer than the movement
+            # budget, on a connection that is still delivering challenges.
+            pump(0.04, heartbeat=False)
+            delayed = receiver.session.sequence
+            pump(0.18, heartbeat=False)
+            peer.sendall((json.dumps({
+                "token": delayed, "key": "s", "arm": False, "gui_age_ms": 0,
+            }) + "\n").encode())
+            pump(0.06, heartbeat=False)
+            self.assertEqual(receiver.session.used, delayed)
+            self.assertGreaterEqual(receiver.session.challenge_age_ms, 150.0)
+            self.assertEqual(commands[-1][1:], (0.0, 0.0))
+            self.assertEqual(receiver.session.state, "enabled")
+            self.assertEqual(events.count("stop"), stops_before)
+            pump(0.20, key="s")
+            self.assertEqual(commands[-1][1:], (-0.04, 0.0))
+            self.assertEqual(events.count("stop"), stops_before)
+
+            # Repeat release and neutral heartbeats without an arm gesture.
+            for _ in range(3):
+                peer.sendall((json.dumps({"event": "idle", "token": last_reply}) + "\n").encode())
+                pump(0.55, jitter=True)
+                self.assertEqual(receiver.session.state, "enabled")
+                self.assertEqual(commands[-1][1:], (0.0, 0.0))
+                pump(0.18, key="w", jitter=True)
+                self.assertEqual(commands[-1][1:], (0.05, 0.0))
+
+            pump(0.45, heartbeat=False)
             self.assertEqual(events[-1], "stop")
             self.assertEqual(receiver.session.state, "disarmed")
             count = len(events)
@@ -263,11 +290,14 @@ class ManualReceiverTests(unittest.TestCase):
                 ui.request("arm")
                 pump(0.35, ui=ui)
                 self.assertEqual(receiver.session.state, "enabled")
+                pump(float(os.environ.get("EE403W_MANUAL_IDLE_TEST_S", "1.5")), ui=ui)
+                self.assertEqual(receiver.session.state, "enabled")
+                self.assertEqual(commands[-1][1:], (0.0, 0.0))
                 pump(0.30, key="w", ui=ui)
                 self.assertEqual(commands[-1][1:], (0.05, 0.0))
                 pump(0.25)
                 self.assertIn("Mac GUI event-loop", ui.notice)
-                self.assertTrue(receiver.note.startswith(("Mac GUI event-loop", "Manual intent deadline"))
+                self.assertTrue(receiver.note.startswith(("Mac GUI event-loop", "Manual link deadline"))
                                 or "Mac GUI event-loop" in receiver.note, receiver.note)
                 self.assertEqual(receiver.session.state, "disarmed")
                 self.assertTrue(ui.connected)

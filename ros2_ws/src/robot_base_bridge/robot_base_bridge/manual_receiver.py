@@ -26,7 +26,7 @@ from std_srvs.srv import Trigger
 
 from lidar_robot.manual_speed import ManualSpeed
 from lidar_robot.map_export import export_busy
-from lidar_robot.manual_control import DEADMAN_S, SOCKET_PATH, STOP_REASONS, TICK_S, ManualSession
+from lidar_robot.manual_control import DEADMAN_S, LINK_DEADMAN_S, SOCKET_PATH, STOP_REASONS, TICK_S, ManualSession
 
 
 class PowerMonitor:
@@ -355,7 +355,10 @@ class ManualReceiver(Node):
             collision = "Safety output held at zero"
         return {
             "state": self.session.state, "mcu": self.mcu if now - self.mcu_received < 2 else "Unknown",
-            "command": command, "safe_command": safe, "note": self.note, "collision": collision,
+            "command": command, "safe_command": safe,
+            "note": ("Holding zero until fresh operator input arrives"
+                     if self.session.state == "enabled" and self.session.resume_after > -math.inf else self.note),
+            "collision": collision,
             "fault": self.fault, "manual_mode": "supervised" if self.supervised else "protected",
             "advisory": self._proximity_advisory(now) if self.supervised else "",
             "power": self.power.status(now), "blocker": self._blocker(now),
@@ -389,8 +392,8 @@ class ManualReceiver(Node):
                     self._handle(json.loads(line), time.monotonic())
                 if len(self.buffer) > 256:
                     raise ValueError("unterminated manual frame")
-            if self.pending and now - self.pending_since >= DEADMAN_S:
-                self._disconnected("SSH relay telemetry pipe backpressure for 150 ms")
+            if self.pending and now - self.pending_since >= LINK_DEADMAN_S:
+                self._disconnected("SSH relay telemetry pipe backpressure for 350 ms")
                 return
             if not self.pending:
                 stamp = time.monotonic()
@@ -417,7 +420,7 @@ class ManualReceiver(Node):
         if self.session.expired(now):
             age_ms = (now - self.session.last) * 1000 if self.session.last is not None else math.inf
             detail = self.session.rejection or "no fresh challenge reply"
-            return (f"Manual intent deadline expired: {detail}; last accepted {age_ms:.1f} ms ago, "
+            return (f"Manual link deadline expired: {detail}; last accepted {age_ms:.1f} ms ago, "
                     f"last round trip {self.session.challenge_age_ms} ms")
         return ""
 

@@ -12,8 +12,8 @@ the Pi and transfer it over SSH.
 
 ```bash
 cd ~/Documents/ee403w_physical_integration
-git bundle create ~/ee403w-supervised.bundle 66d29a87588e8510a5946e5bf1e8b88856180765..codex/physical-robot-integration
-scp ~/ee403w-supervised.bundle robot@lidarbot.local:~/
+git bundle create ~/ee403w-link-hold.bundle 69f74679e4a2f104f79e7eb77647c6a7219e6cec..codex/physical-robot-integration
+scp ~/ee403w-link-hold.bundle robot@lidarbot.local:~/
 ```
 
 Use the updated Mac GUI with the updated Pi receiver. On the Pi, stop
@@ -24,8 +24,8 @@ save them separately before updating.
 ```bash
 cd ~/ee403w_hardware_feedback
 git status --short
-git bundle verify ~/ee403w-supervised.bundle
-git fetch ~/ee403w-supervised.bundle refs/heads/codex/physical-robot-integration
+git bundle verify ~/ee403w-link-hold.bundle
+git fetch ~/ee403w-link-hold.bundle refs/heads/codex/physical-robot-integration
 git merge --ff-only FETCH_HEAD
 
 source /opt/ros/jazzy/setup.bash
@@ -169,8 +169,8 @@ disarms the rover.
    invokes the outer navigation slowdown. The approved turn envelope
    can still hold either rotation.
 
-If the GUI loses heartbeat, network, or focus, the Pi revokes the
-manual session and requests STOP/DISARM. If the red power LED goes out,
+A sustained link outage, loss of GUI heartbeat, or loss of focus
+revokes the manual session and requests STOP/DISARM. If the red power LED goes out,
 undervoltage is reported, or STOP/DISARM is unconfirmed, disconnect
 motor power immediately and use the motor-disabled preview instead.
 
@@ -216,14 +216,17 @@ If you started the dedicated Mac SSH connection, close it with
 ## Command and safety path
 
 The Pi publishes freshly stamped commands every 25 ms on a steady
-clock. A reply must carry a fresh Pi challenge and GUI proof. The
-session has a 150 ms receive watchdog from the last valid reply.
-The shorter proof lifetime limits nonzero motion and requests zero
-if that proof runs out during jitter. A real GUI, receiver, encoder,
-or transport watchdog stop still requires deliberate reauthorization.
-Older replies cannot replace newer intent. Release fences replies
-already sent and leaves the session enabled. After confirmed
-DISARM, duplicate STOP reports leave the base stopped.
+clock. A current Pi challenge and GUI sample are required for motion.
+The 150 ms movement-proof limit is unchanged. When that proof expires
+during a brief SSH delay, the receiver sends zero through the existing
+braking path and keeps the session enabled. Only a fresh GUI sample
+from after the hold can resume motion. Neutral heartbeats continue
+when no key is pressed. The separate link watchdog expires 350 ms
+after the issue time of the last acknowledged challenge. Buffered
+replies cannot move that deadline beyond their age. A sustained link
+failure, GUI or Pi scheduling failure, focus loss, sensor/encoder
+fault, undervoltage, or operator STOP still requires deliberate
+reauthorization.
 
 Manual Collision Monitor keeps publishing fresh zero decisions during
 neutral or obstacle holds, while there is fresh upstream input.
@@ -273,6 +276,21 @@ publisher deadline with injected network jitter and slow graph calls.
 The ARM Jazzy full-stack replay confirmed the new forward slowdown,
 reverse departure from a front obstruction, both signed turns through
 the outer slowdown band, and exact zero for front and rear HardStop.
+
+### Link jitter and recovery
+
+The Pi logs on the prior revision show acknowledged replies near
+25 ms and occasional 150–200 ms challenge round trips while the
+GUI sample age was usually below 22 ms. The 150 ms authorization
+deadline treated those gaps as full link loss. A separate idle
+SSH echo probe later measured 49 ms maximum over 320 replies.
+The logs do not locate the delay within the transport and
+scheduling path.
+
+The updated Pi and Mac scripts separate a zero-speed hold from
+disarming the session. An extended pause can still require
+**Enable motors**. Run the updated Mac script after deploying
+the Pi bundle so both ends use the same link watchdog.
 
 ### Diagnosing a manual interruption
 

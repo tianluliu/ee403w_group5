@@ -2,7 +2,7 @@ import importlib.util
 from pathlib import Path
 import unittest
 
-from lidar_robot.manual_control import DEADMAN_S, ManualSession, velocity
+from lidar_robot.manual_control import DEADMAN_S, LINK_DEADMAN_S, ManualSession, velocity
 
 
 def gui_module():
@@ -74,8 +74,11 @@ class ManualControlTests(unittest.TestCase):
         token = self.session.challenge(10.12)
         late = dict(token=token, key="", arm=True, gui_age_ms=50)
         self.assertIsNone(self.session.receive(late, 10.225))
-        self.assertIn("expired challenge", self.session.rejection)
         self.assertEqual(self.session.state, "disarmed")
+        self.assertFalse(self.session.expired(10.225))  # Link only; no authorization.
+        aged = self.session.challenge(10.24)
+        self.session.receive(dict(token=aged, key="", arm=True, gui_age_ms=0), 10.24 + LINK_DEADMAN_S + .01)
+        self.assertIn("expired link challenge", self.session.rejection)
 
     def test_delayed_reply_holds_stale_motion_without_disarming_session(self):
         self.session.state = "enabled"
@@ -84,9 +87,16 @@ class ManualControlTests(unittest.TestCase):
         self.assertEqual(self.session.command(2.149), (0.05, 0))
         self.assertEqual(self.session.command(2.151), (0, 0))
         self.assertFalse(self.session.expired(2.224))
-        self.send(2.22, "w")
-        self.assertEqual(self.session.command(2.23), (0.05, 0))
-        self.assertTrue(self.session.expired(2.371))
+        old = self.session.challenge(2.14)
+        self.session.receive(dict(token=old, key="w", arm=False, gui_age_ms=0), 2.18)
+        self.assertEqual(self.session.command(2.18), (0, 0))
+        delayed = self.session.challenge(2.19)
+        self.session.receive(dict(token=delayed, key="w", arm=False, gui_age_ms=0), 2.38)
+        self.assertEqual(self.session.command(2.38), (0, 0))
+        self.assertFalse(self.session.expired(2.38))
+        self.send(2.40, "w")
+        self.assertEqual(self.session.command(2.41), (0.05, 0))
+        self.assertTrue(self.session.expired(2.751))
 
     def test_rotation_and_translation_wait_for_neutral(self):
         self.session.state = "enabled"

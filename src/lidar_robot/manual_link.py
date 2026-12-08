@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 
-from .manual_control import DEADMAN_S, GUI_PROOF_S
+from .manual_control import GUI_PROOF_S, LINK_DEADMAN_S
 
 
 REMOTE_RELAY = "python3 ~/ee403w_hardware_feedback/scripts/manual_rover.py --relay"
@@ -108,10 +108,10 @@ class ManualLink:
                     fault_sent = True
                     self.notice = f"Mac GUI event-loop delay ({proof_age * 1000:.0f} ms). Enable again."
                     send({"event": "gui_deadline"})
-                elif now - challenge_at >= DEADMAN_S:
+                elif stream not in readable and now - challenge_at >= LINK_DEADMAN_S:
                     self.arm = False
                     fault_sent = True
-                    self.notice = "No challenge from Pi for 150 ms. Enable again once the link is responsive."
+                    self.notice = "No challenge from Pi for 350 ms. Enable again once the link is responsive."
                     send({"event": "ssh_deadline"})
             if not self.connected and now - began > 8:
                 self.reason = f"SSH startup timed out. {error}"
@@ -141,7 +141,7 @@ class ManualLink:
                 if "status" in packet:
                     self.status = packet["status"]
                 if "token" in packet:
-                    token = packet["token"]
+                    token = max(token or 0, packet["token"])
             if token is None or token <= last_challenge:
                 continue
 
