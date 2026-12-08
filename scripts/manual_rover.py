@@ -5,14 +5,20 @@ import argparse
 import os
 from pathlib import Path
 import re
+import queue
 import select
 import socket
+import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from lidar_robot.manual_control import GUI_PROOF_S, KEYS, SOCKET_PATH  # noqa: E402
 from lidar_robot.manual_link import ManualLink  # noqa: E402
+from lidar_robot.map_export import (  # noqa: E402
+    DEFAULT_DESTINATION, default_name, download_map, save_remote, validate_name,
+)
 
 
 def relay():
@@ -85,6 +91,12 @@ class Controller:
         self.link = tk.StringVar(value="Disconnected")
         self.telemetry = tk.StringVar(value="Motor status unknown")
         self.warning = tk.StringVar()
+        self.map_name = tk.StringVar(value=default_name())
+        self.destination = tk.StringVar(value=str(DEFAULT_DESTINATION))
+        self.export_status = tk.StringVar()
+        self.export_result = queue.SimpleQueue()
+        self.exporting = False
+        self.saved_folder = None
         window.title("EE403W Rover Controller")
         window.minsize(510, 410)
         panel = ttk.Frame(window, padding=14)
@@ -115,6 +127,19 @@ class Controller:
             row=6, column=0, columnspan=4, sticky="w")
         ttk.Label(panel, textvariable=self.note, wraplength=470).grid(
             row=7, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        ttk.Separator(panel).grid(row=8, column=0, columnspan=4, sticky="ew", pady=10)
+        ttk.Label(panel, text="Map filename").grid(row=9, column=0, sticky="w")
+        self.map_field = ttk.Entry(panel, textvariable=self.map_name)
+        self.map_field.grid(row=9, column=1, sticky="ew", padx=5)
+        ttk.Button(panel, text="Save & Download Map", command=self.save_map).grid(row=9, column=2, columnspan=2)
+        ttk.Label(panel, text="Destination").grid(row=10, column=0, sticky="w")
+        self.destination_field = ttk.Entry(panel, textvariable=self.destination)
+        self.destination_field.grid(row=10, column=1, sticky="ew", padx=5)
+        ttk.Button(panel, text="Choose…", command=self.choose_folder).grid(row=10, column=2)
+        self.open_folder_button = ttk.Button(panel, text="Open Map Folder", command=self.open_folder, state="disabled")
+        self.open_folder_button.grid(row=10, column=3)
+        ttk.Label(panel, textvariable=self.export_status, wraplength=480).grid(
+            row=11, column=0, columnspan=4, sticky="w", pady=5)
         window.bind("<KeyPress>", self.key_press)
         window.bind("<KeyRelease>", self.key_release)
         window.bind("<FocusOut>", lambda _: window.after_idle(self.check_focus))
@@ -161,6 +186,9 @@ class Controller:
 
     def enable(self):
         self.window.focus_set()
+        if self.exporting:
+            self.add_log("Map export in progress. Enable motors after it finishes.")
+            return
         if self.connected and self.state == "disarmed" and not self.held and not self.arm:
             self.arm = True
             self._write({"event": "arm"})
@@ -187,7 +215,7 @@ class Controller:
     def press(self, key):
         if key in self.release_jobs:
             self.window.after_cancel(self.release_jobs.pop(key))
-        if key not in self.held and self.connected and self.state == "enabled":
+        if key not in self.held and self.connected and self.state == "enabled" and not self.exporting:
             self.keys.press(key)
         self.held.add(key)
 
@@ -211,22 +239,71 @@ class Controller:
     def key_press(self, event):
         key = event.keysym.lower()
         if key == "space":
+            typing = self.state == "disarmed" and event.widget in (self.map_field, self.destination_field)
             self.emergency()
-            return "break"
+            return None if typing else "break"
         if key == "escape":
             self.close()
             return "break"
-        if key in KEYS and event.widget is not self.address:
+        if key in KEYS and event.widget not in (self.address, self.map_field, self.destination_field):
             self.press(key)
             return "break"
         return None
 
     def key_release(self, event):
         key = event.keysym.lower()
-        if key in KEYS and event.widget is not self.address:
+        if key in KEYS:
             self.release(key)
-            return "break"
+            return None if event.widget in (self.address, self.map_field, self.destination_field) else "break"
         return None
+
+    def choose_folder(self):
+        from tkinter import filedialog
+        folder = filedialog.askdirectory(parent=self.window)
+        if folder:
+            self.destination.set(folder)
+
+    def save_map(self):
+        if self.exporting:
+            return
+        try:
+            name = validate_name(self.map_name.get().strip())
+            host = self.host.get().strip()
+            directory = self.destination.get().strip()
+            if not directory:
+                raise ValueError("Choose a map destination.")
+        except ValueError as exc:
+            self.export_status.set(str(exc))
+            return
+        self.exporting = True
+        self.emergency()
+        self.export_status.set("Confirming DISARM and saving the live map…")
+
+        def work():
+            try:
+                self.export_result.put((True, download_map(host, directory, name)))
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                self.export_result.put((False, str(exc)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def open_folder(self):
+        if self.saved_folder is not None:
+            subprocess.Popen(["open", str(self.saved_folder)])
+
+    def _poll_export(self):
+        try:
+            success, result = self.export_result.get_nowait()
+        except queue.Empty:
+            return
+        self.exporting = False
+        if success:
+            self.saved_folder = result
+            self.open_folder_button.configure(state="normal")
+            self.export_status.set(f"Saved PGM, YAML and PNG to {result}")
+            self.map_name.set(default_name())
+        else:
+            self.export_status.set(f"Export failed: {result}")
 
     def _update_status(self, status):
         if status["state"] != "enabled":
@@ -270,15 +347,23 @@ class Controller:
             if not link.closed:
                 link.update(now, self.keys.key if self.connected else "")
         self.last_ui = now
+        self._poll_export()
         self.window.after(20, self.poll)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--relay", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--export-map", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.relay:
         relay()
+        return
+    if args.export_map:
+        try:
+            save_remote(args.export_map)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            parser.exit(1, f"{exc}\n")
         return
     import tkinter as tk
     from tkinter import ttk

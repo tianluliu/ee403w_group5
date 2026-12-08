@@ -24,6 +24,8 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
+from lidar_robot.manual_speed import ManualSpeed
+from lidar_robot.map_export import export_busy
 from lidar_robot.manual_control import DEADMAN_S, SOCKET_PATH, STOP_REASONS, TICK_S, ManualSession
 
 
@@ -66,7 +68,9 @@ def _stamp_ns(stamp):
 class ManualReceiver(Node):
     def __init__(self, *, socket_path=SOCKET_PATH, power=None):
         super().__init__("manual_receiver")
-        self.session = ManualSession()
+        path = self.declare_parameter("manual_speed_profile", "").value
+        commissioning = self.declare_parameter("speed_validation", False).value
+        self.session = ManualSession(ManualSpeed.load(path, commissioning=commissioning) if path else None)
         self.power = power or PowerMonitor()
         self.socket_path = socket_path
         socket_path.parent.mkdir(mode=0o700, exist_ok=True)
@@ -278,7 +282,7 @@ class ManualReceiver(Node):
             response = self.prepare_call.result()
             self.prepare_call = None
             if (response.success and self.session.state == "preparing" and not self.session.expired(now)
-                    and not self._blocker(now) and self.peer is not None):
+                    and not self._blocker(now) and not export_busy(self.socket_path.parent) and self.peer is not None):
                 self.session.state = "enabled"
                 self.note = "Ready. Uno arms on a permitted nonzero command."
             else:
@@ -303,6 +307,8 @@ class ManualReceiver(Node):
         elif event == "prepare":
             self.peer_stop = ""
             blocker = self._blocker(now)
+            if not blocker and export_busy(self.socket_path.parent):
+                blocker = "Map export in progress"
             if blocker or self.prepare_call or self.stop_call or not self.stop_confirmed or not self.prepare.service_is_ready():
                 self.note = blocker or "Waiting for the base or confirmed DISARM"
                 return

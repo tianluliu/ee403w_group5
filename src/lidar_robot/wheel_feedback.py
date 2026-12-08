@@ -34,10 +34,11 @@ class WheelFeedback:
     CCW_ASSIST_DUTY = 60
     ZERO = DriveCommand(0, 0, Twist())
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, speed=None):
         self.track = cfg.drivetrain.track_width_m
-        self.forward = min(cfg.limits.max_linear_mps, 0.05)
-        self.angular = min(cfg.limits.max_angular_rps, 0.4)
+        self.forward = min(cfg.limits.max_linear_mps, speed.forward if speed else 0.05)
+        self.reverse = min(self.forward, speed.reverse) if speed else 0.04
+        self.angular = min(cfg.limits.max_angular_rps, speed.angular if speed else 0.4)
         self.duty_cap = min(cfg.limits.max_duty_permille, 500)
         self.reset()
 
@@ -76,7 +77,7 @@ class WheelFeedback:
             self.reset()
             return self.ZERO
         target_twist = clamp_twist(twist, self.forward, self.angular)
-        target_twist = self.operating_command(Twist(max(-0.04, target_twist.linear), target_twist.angular))
+        target_twist = self.operating_command(Twist(max(-self.reverse, target_twist.linear), target_twist.angular))
         target = twist_to_wheel_speeds(target_twist, self.track)
         requested = (target.left, target.right)
         directions = tuple(0 if abs(v) < self.MIN_TARGET else int(math.copysign(1, v))

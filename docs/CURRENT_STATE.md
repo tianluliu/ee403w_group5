@@ -6,6 +6,11 @@ This document summarizes what the repository currently does and what remains for
 
 ## Final physical demonstration
 
+The V5 WASD profile remains the default. The Mac GUI can export
+the original occupancy grid and metadata after acknowledged DISARM.
+Faster manual limits and tighter directional stop bounds require
+separate physical evidence. See the [manual speed validation guide](../MANUAL_SPEED_VALIDATION.md).
+
 The final demo scope is manual operation and live SLAM. The dedicated
 launch keeps the physical sensor, motor, and collision-safety chain.
 The Mac GUI controls it over SSH. The [manual demo runbook](../MANUAL_DEMO.md)

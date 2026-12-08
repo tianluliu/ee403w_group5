@@ -105,6 +105,7 @@ class ManualControlTests(unittest.TestCase):
         controller.release_jobs = {}
         controller.connected = True
         controller.arm = False
+        controller.exporting = False
         controller.state = "enabled"
         controller.window = type("Window", (), {"focus_displayof": lambda _: None})()
         messages = []

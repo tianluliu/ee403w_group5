@@ -26,7 +26,13 @@ def velocity(key):
 
 
 class ManualSession:
-    def __init__(self):
+    def __init__(self, speed=None):
+        self.directions = KEYS if speed is None else {
+            "w": (speed.forward, 0.0), "s": (-speed.reverse, 0.0),
+            "a": (0.0, speed.angular), "d": (0.0, -speed.angular),
+        }
+        self.neutral_s = 0.45 if speed is None else max(
+            0.45, speed.angular + 0.05, speed.forward / 0.3 + 0.05, speed.reverse / 0.3 + 0.05)
         self.tokens = deque(maxlen=8)
         self.sequence = 0
         self.used = 0
@@ -73,7 +79,9 @@ class ManualSession:
             return None
         if message.keys() != {"token", "key", "arm", "gui_age_ms"}:
             raise ValueError("unexpected manual message fields")
-        cmd = velocity(message["key"])
+        key = message["key"]
+        velocity(key)  # Validate type and direction before looking up the selected cap.
+        cmd = self.directions.get(key, (0.0, 0.0))
         token, arm, gui_age = message["token"], message["arm"], message["gui_age_ms"]
         if (type(token) is not int or token <= 0 or type(arm) is not bool
                 or type(gui_age) is not int or not 0 <= gui_age < GUI_PROOF_S * 1000
@@ -111,7 +119,7 @@ class ManualSession:
         axis = bool(self.intent[0])
         # The velocity smoother decelerates at 1 rad/s² with a 0.4 rad/s
         # cap. Allow its 20 Hz period as well before mixing axes.
-        if self.previous_axis is not None and axis != self.previous_axis and now - self.last_motion < 0.45:
+        if self.previous_axis is not None and axis != self.previous_axis and now - self.last_motion < self.neutral_s:
             return (0.0, 0.0)
         self.previous_axis = axis
         self.last_motion = now

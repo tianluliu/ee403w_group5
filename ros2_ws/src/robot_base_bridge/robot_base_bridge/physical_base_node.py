@@ -24,6 +24,7 @@ from lidar_robot.bridge import BridgeError, EncoderTimeout, MotorBridge
 from lidar_robot.clock import SystemClock
 from lidar_robot.config import load_config
 from lidar_robot.kinematics import Twist, WheelSpeeds
+from lidar_robot.manual_speed import ManualSpeed
 from lidar_robot.motion_session import MotionSession
 from lidar_robot.odometry import EncoderOdometry
 from lidar_robot.transport import SerialTransport
@@ -99,7 +100,10 @@ class PhysicalBase(Node):
 
         transport = SerialTransport(cfg.serial.arduino_port, baud=cfg.serial.arduino_baud)
         self._bridge = MotorBridge(transport, cfg, self._bridge_clock, poll_ms=2)
-        self._wheel_feedback = (WheelFeedback(cfg) if self._motion
+        speed_path = os.environ.get("EE403W_INTERNAL_MANUAL_SPEED_FILE", "")
+        speed = (ManualSpeed.load(speed_path, commissioning=os.environ.get("EE403W_INTERNAL_SPEED_VALIDATION") == "true")
+                 if speed_path else None)
+        self._wheel_feedback = (WheelFeedback(cfg, speed=speed) if self._motion
                                 and os.environ.get("EE403W_WHEEL_FEEDBACK") == "1" else None)
         self._governed_turns = deque(maxlen=8)
         if self._wheel_feedback is not None:

@@ -12,8 +12,8 @@ the Pi and transfer it over SSH.
 
 ```bash
 cd ~/Documents/ee403w_physical_integration
-git bundle create ~/ee403w-wasd.bundle e0c063f1814b7971f022d58948ca496b46f1f3cc..codex/physical-robot-integration
-scp ~/ee403w-wasd.bundle robot@lidarbot.local:~/
+git bundle create ~/ee403w-demo-freeze.bundle 16f5b238dcd1a3c1f20e9e717e224b380bf5ecba..codex/physical-robot-integration
+scp ~/ee403w-demo-freeze.bundle robot@lidarbot.local:~/
 ```
 
 Use the updated Mac GUI with the updated Pi receiver. On the Pi, stop
@@ -24,8 +24,8 @@ save them separately before updating.
 ```bash
 cd ~/ee403w_hardware_feedback
 git status --short
-git bundle verify ~/ee403w-wasd.bundle
-git fetch ~/ee403w-wasd.bundle refs/heads/codex/physical-robot-integration
+git bundle verify ~/ee403w-demo-freeze.bundle
+git fetch ~/ee403w-demo-freeze.bundle refs/heads/codex/physical-robot-integration
 git merge --ff-only FETCH_HEAD
 
 source /opt/ros/jazzy/setup.bash
@@ -145,7 +145,23 @@ manual session and requests STOP/DISARM. If the red power LED goes out,
 undervoltage is reported, or STOP/DISARM is unconfirmed, disconnect
 motor power immediately and use the motor-disabled preview instead.
 
-## 4. Stop, save, and shut down
+## 4. Save and download the map
+
+Leave the Pi's SLAM launch running. Enter a name in the Mac controller
+and click **Save & Download Map**. A timestamped name is prefilled.
+Choose a different destination if desired. The default is
+`~/Downloads/EE403W Maps/`. The Mac uses an authenticated SSH channel
+and the Pi requires a confirmed STOP/DISARM before saving. Each export
+has its own folder with the original PGM and YAML and an equivalent
+grayscale PNG. **Open Map Folder** opens the last successful export.
+Export keeps the motor session disarmed. SLAM and Foxglove can continue
+during and after export, including in motor-disabled mapping mode.
+
+The [speed validation and rollback procedure](MANUAL_SPEED_VALIDATION.md)
+covers separately gated commissioning. The normal commands above use
+the original V5 speeds and geometry.
+
+## 5. Stop and shut down
 
 Click **STOP** and wait for DISARM confirmation. The independent Pi
 terminal command is available throughout the trial.

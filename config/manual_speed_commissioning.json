@@ -1,0 +1,12 @@
+{
+  "drive_control": "wheel-feedback-v5",
+  "deployment_approved": false,
+  "forward_mps": 0.075,
+  "reverse_mps": 0.060,
+  "angular_rps": 0.50,
+  "forward_stop_m": 0.60,
+  "reverse_stop_m": 0.50,
+  "left_stop_rad": 1.60,
+  "right_stop_rad": 1.60,
+  "note": "Stage 1 only. Stopping fields reserve trial clearance and are not measured stopping bounds."
+}

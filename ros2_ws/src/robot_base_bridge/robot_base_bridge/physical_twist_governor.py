@@ -18,6 +18,7 @@ from lidar_robot.wheel_feedback import Twist, limit_translation_curvature
 class PhysicalCurvatureGovernor(Node):
     def __init__(self, *, parameter_overrides=None):
         super().__init__("physical_twist_governor", parameter_overrides=parameter_overrides)
+        self.axis_only = self.declare_parameter("axis_only", False).value
         self.track = self.declare_parameter("track_width_m", 0.0).value
         if not 0.0 < self.track < float("inf"):
             raise ValueError("physical twist governor needs a positive measured track width")
@@ -96,6 +97,8 @@ class PhysicalCurvatureGovernor(Node):
                 self._last_check = status
             if status and status != "clear":
                 limited = Twist()
+        if self.axis_only and requested.linear and requested.angular:
+            limited = Twist()
         # The smoother can reuse a source stamp on several different
         # commands. Give each one a distinct stamp without making it newer.
         stamp = msg.header.stamp

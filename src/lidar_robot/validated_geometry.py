@@ -29,8 +29,8 @@ class ValidatedGeometry:
         e = self.envelope
         return [[e.front, e.left], [e.front, e.right], [e.rear, e.right], [e.rear, e.left]]
 
-    def hard_stop_polygons(self, stop):
-        """Add the measured stopping envelope without removing legacy coverage."""
+    def hard_stop_polygons(self, stop, *, retain_legacy=True):
+        """Build signed braking envelopes, retaining legacy coverage by default."""
         envelope = self.envelope
         bounds = {
             "forward": envelope.straight_bounds(0.0, self.forward_stop_m),
@@ -46,9 +46,10 @@ class ValidatedGeometry:
         polygons = {}
         for direction in HARD_STOP_DIRECTIONS:
             rear, front, right, left = bounds[direction]
-            xs, ys = zip(*json.loads(stop[direction]["points"]))
-            rear, front = min(rear, min(xs)), max(front, max(xs))
-            right, left = min(right, min(ys)), max(left, max(ys))
+            if retain_legacy or direction in ("stopped", "fallback"):
+                xs, ys = zip(*json.loads(stop[direction]["points"]))
+                rear, front = min(rear, min(xs)), max(front, max(xs))
+                right, left = min(right, min(ys)), max(left, max(ys))
             polygons[direction] = json.dumps([[front, left], [front, right],
                                              [rear, right], [rear, left]])
         return polygons
