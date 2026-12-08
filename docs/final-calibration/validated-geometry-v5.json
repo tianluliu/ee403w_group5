@@ -1,0 +1,19 @@
+{
+  "rear": -0.06,
+  "front": 0.26,
+  "right": -0.19,
+  "left": 0.19,
+  "margin": 0.02,
+  "forward_stop_m": 0.1,
+  "reverse_stop_m": 0.1,
+  "left_stop_rad": 0.8,
+  "right_stop_rad": 0.8,
+  "drive_control": "wheel-feedback-v5",
+  "evidence": "rover-runs/physical-feedback-05/pulses/ccw-low-20261208T045115Z-16f78161/result.json, rover-runs/physical-feedback-05/pulses/curve-left-20261208T072805Z-05ef543b/result.json, rover-runs/physical-feedback-05/pulses/curve-right-20261208T072746Z-f52e3ac5/result.json, rover-runs/physical-feedback-05/pulses/cw-low-20261208T045133Z-1b61f1bb/result.json, rover-runs/physical-feedback-05/pulses/forward-20261208T050541Z-8f75cd9c/result.json, rover-runs/physical-feedback-05/pulses/forward-low-20261208T050505Z-42a0b129/result.json, rover-runs/physical-feedback-05/pulses/left-20261208T050609Z-3a2e5322/result.json, rover-runs/physical-feedback-05/pulses/reverse-20261208T050557Z-7c446c08/result.json, rover-runs/physical-feedback-05/pulses/reverse-low-20261208T050526Z-6e779202/result.json, rover-runs/physical-feedback-05/pulses/right-20261208T050624Z-e2e661ca/result.json, prior V4 evidence: rover-runs/physical-feedback-04/pulses/ccw-low-20261208T045115Z-16f78161/result.json, rover-runs/physical-feedback-04/pulses/cw-low-20261208T045133Z-1b61f1bb/result.json, rover-runs/physical-feedback-04/pulses/forward-20261208T050541Z-8f75cd9c/result.json, rover-runs/physical-feedback-04/pulses/forward-low-20261208T050505Z-42a0b129/result.json, rover-runs/physical-feedback-04/pulses/left-20261208T050609Z-3a2e5322/result.json, rover-runs/physical-feedback-04/pulses/reverse-20261208T050557Z-7c446c08/result.json, rover-runs/physical-feedback-04/pulses/reverse-low-20261208T050526Z-6e779202/result.json, rover-runs/physical-feedback-04/pulses/right-20261208T050624Z-e2e661ca/result.json, rover-runs/physical-feedback-04/operator-safety-observations.txt, rover-runs/physical-feedback-04/watchdog-bench.log, rover-runs/physical-feedback-04/obstacle-stop, operator reviewed stopping bounds and deployment checks, V5 operator review and mirrored curve tests",
+  "laser_targets_verified": true,
+  "unobstructed_recovery_coverage_verified": true,
+  "loaded_stopping_verified": true,
+  "stop_and_watchdogs_verified": true,
+  "motor_free_pipeline_verified": true,
+  "deployment_approved": true
+}

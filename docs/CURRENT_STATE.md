@@ -1,30 +1,22 @@
 # Current Project State
 
-Software baseline: `d0dce8b` (`Add autonomous frontier exploration`).
+Final functional baseline: `7ce50a0cbd17b10319ab492058e63a3c44c7e4a9`.
 
-This document summarizes what the repository currently does and what remains for physical integration.
+The final acceptance is followed by records of earlier development.
 
 ## Final physical demonstration
 
-The manual launch defaults to collision protection. An explicit supervised
-mode provides operator advisory warnings in a segregated demonstration area
-with a spotter, while retaining scan/TF fail-safe stopping and V5 watchdogs.
-Commissioning remains protected, and no faster profile was approved.
+The team accepted manual WASD driving and live LiDAR mapping on the
+physical rover at `7ce50a0cbd17b10319ab492058e63a3c44c7e4a9`.
+Collision-protected mode remains the default. The segregated supervised
+mode provides obstacle advisories. Both modes retain fault stopping
+and explicit authorization. Foxglove and DISARM-gated map export
+were demonstrated. The V5 profile is the only final approved speed
+profile.
 
-The V5 WASD profile remains the default. The Mac GUI can export
-the original occupancy grid and metadata after acknowledged DISARM.
-Faster manual limits and tighter directional stop bounds require
-separate physical evidence. See the [manual speed validation guide](../MANUAL_SPEED_VALIDATION.md).
-
-The final demo scope is manual operation and live SLAM. The dedicated
-launch keeps the physical sensor, motor, and collision-safety chain.
-The Mac GUI controls it over SSH. The [manual demo runbook](../MANUAL_DEMO.md)
-documents deployment and the motor-disabled fallback. The Pi successfully drove with the Mac WASD GUI and published SLAM
-to Foxglove. The current manual update uses only the validated maximum WASD
-requests, preserves collision-checked zero commands during holds,
-and separates the transport watchdog from movement-proof age.
-The full-stack simulation passed. The update awaits a supervised
-Pi retest.
+Use [FINAL_DEMO.md](../FINAL_DEMO.md) for the presentation and
+[FINAL_HANDOFF.md](../FINAL_HANDOFF.md) for acceptance evidence and
+recovery. The investigations below record historical development.
 
 ## Low-resource physical launch after directional-03
 

@@ -1,0 +1,63 @@
+# Validated Pi snapshot. Restore to a local file and set both USB device paths.
+# The checkout never selects this reference file automatically.
+
+[safety]
+motors_enabled = true
+
+[limits]
+max_linear_mps = 0.05
+max_angular_rps = 0.4
+max_duty_permille = 500
+cmd_period_ms = 100
+cmd_ttl_ms = 250
+link_timeout_ms = 500
+
+[drivetrain]
+wheel_radius_m = 0.045
+track_width_m = 0.3488
+output_free_speed_rpm = 76.0
+left_motor_sign = 1
+right_motor_sign = 1
+open_loop_derate = 0.7
+
+[encoders]
+present = "yes"
+counts_per_wheel_rev = 8400
+left_sign = 1
+right_sign = -1
+
+[body]
+footprint = [[0.26, 0.19], [0.26, -0.19], [-0.06, -0.19], [-0.06, 0.19]]
+footprint_padding_m = 0.02
+
+[lidar]
+model = "RPLIDAR C1"
+frame_id = "laser"
+range_min_m = 0.05
+range_max_m = 12.0
+scan_hz = 10.0
+angular_increment_deg = 0.72
+mount_x_m = 0.0
+mount_y_m = 0.0
+mount_z_m = 0.127
+mount_yaw_rad = 3.141592653589793
+
+[serial]
+lidar_port = "/dev/serial/by-id/REPLACE_WITH_C1_DEVICE"
+lidar_baud = 460800
+arduino_port = "/dev/serial/by-id/REPLACE_WITH_UNO_DEVICE"
+arduino_baud = 115200
+
+[arduino_pins]
+left_pwm = 5
+left_dir = 4
+right_pwm = 6
+right_dir = 7
+enc_left_a = 2
+enc_left_b = 8
+enc_right_a = 3
+enc_right_b = 12
+
+[power]
+battery_chemistry = "LiFePO4"
+battery_nominal_v = 12.8

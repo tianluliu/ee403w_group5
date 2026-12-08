@@ -1,5 +1,7 @@
 # Manual rover control and live mapping
 
+For a fresh installation or the presentation, start with [FINAL_DEMO.md](FINAL_DEMO.md). The update bundle commands below document a previous deployment.
+
 The final physical demonstration uses operator steering and live SLAM.
 Start with motor power disconnected. Keep a spotter at the physical
 motor-power disconnect throughout powered operation. Use the existing

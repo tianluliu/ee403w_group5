@@ -1,5 +1,7 @@
 # Simulation, Physical Bringup and Foxglove Runbook
 
+The finished physical demonstration is documented in [FINAL_DEMO.md](../FINAL_DEMO.md). The procedures below record development and historical experiments.
+
 ## Final physical demonstration
 
 Follow the [manual control and mapping runbook](../MANUAL_DEMO.md).

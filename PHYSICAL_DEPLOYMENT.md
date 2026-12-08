@@ -1,5 +1,7 @@
 # Supervised physical rover acceptance
 
+For the finished manual mapping rover, use [FINAL_DEMO.md](FINAL_DEMO.md). This file records earlier physical integration and autonomy experiments.
+
 Keep motor power disconnected through transfer, build, tests, and preview.
 The checked-in TOML disables motors. The existing Uno firmware can stay
 flashed if it reports `uno-1.1`, capability `03`.
