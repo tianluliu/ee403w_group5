@@ -146,7 +146,7 @@ def navigation_actions(context):
         "footprint": json.dumps(profile.footprint if profile else cfg.body.footprint),
         "footprint_padding": str(profile.envelope.margin if profile else cfg.body.footprint_padding_m),
     }
-    stop_polygons, turn_slow = {}, {}
+    stop_polygons, turn_slow, planner_bounds = {}, {}, {}
     if profile:
         import yaml
         config = yaml.safe_load(source_file.read_text())
@@ -154,6 +154,12 @@ def navigation_actions(context):
         stop_polygons = profile.hard_stop_polygons(stop)
         if feedback:
             slow = config["collision_monitor"]["ros__parameters"]["VelocityPolygonSlow"]
+            for direction in ("forward", "rotate_left", "rotate_right"):
+                xs, ys = zip(*json.loads(slow[direction]["points"]))
+                hs_x, hs_y = zip(*json.loads(stop_polygons[direction]))
+                planner_bounds[f"hold_{direction}"] = json.dumps([
+                    min(*xs, *hs_x), max(*xs, *hs_x), min(*ys, *hs_y), max(*ys, *hs_y), 0.0,
+                ])
             for kind in ("left", "right"):
                 xs, ys = zip(*json.loads(slow[f"rotate_{kind}"]["points"]))
                 turn_slow[kind] = json.dumps([min(xs), max(xs), min(ys), max(ys), 0.0])
@@ -164,6 +170,11 @@ def navigation_actions(context):
             "planner_server.ros__parameters.GridBased.allow_unknown": "false",
             "planner_server.ros__parameters.GridBased.tolerance": "0.08",
         })
+    if feedback_backup:
+        # For the 0.20 m minimum carrot, a 0.18 rad heading error implies
+        # about 1.8/m curvature, with both wheels above their calibrated
+        # sustaining targets at the 0.035 m/s minimum approach speed.
+        rewrites["controller_server.ros__parameters.FollowPath.rotate_to_heading_min_angle"] = "0.18"
     parameters = RewrittenYaml(
         source_file=str(source_file),
         param_rewrites=rewrites,
@@ -176,6 +187,16 @@ def navigation_actions(context):
     if backup:
         tree_path, backup_actions = physical_backup_actions(profile_path, stop_polygons=stop_polygons, turn_slow=turn_slow)
         actions.extend(backup_actions)
+    if feedback_backup and not calibration:
+        planner = Node(package="robot_base_bridge", executable="physical_path_planner",
+                       output="screen", parameters=[{"geometry_profile": str(Path(profile_path).resolve()),
+                                                      **planner_bounds}])
+        actions.extend([
+            RegisterEventHandler(OnProcessExit(target_action=planner, on_exit=[
+                EmitEvent(event=Shutdown(reason="physical path planner exited")),
+            ])),
+            planner,
+        ])
     if feedback:
         governor = Node(package="robot_base_bridge", executable="physical_twist_governor",
                         parameters=[{"track_width_m": cfg.drivetrain.track_width_m,
@@ -188,7 +209,7 @@ def navigation_actions(context):
         ])
     return actions + nav2_actions(parameters, autostart=autostart, tree_path=tree_path,
                                   geometry_aware=bool(profile), calibration=calibration,
-                                  govern_curvature=feedback)
+                                  govern_curvature=feedback, directional_planner=feedback_backup and not calibration)
 
 
 def rewrite_backup_tree(tree, *, geometry_aware=False):
@@ -263,7 +284,7 @@ def physical_backup_actions(profile_path="", *, stop_polygons=None, turn_slow=No
 
 
 def nav2_actions(parameters, *, autostart=True, tree_path=None, geometry_aware=False,
-                 calibration=False, govern_curvature=False):
+                 calibration=False, govern_curvature=False, directional_planner=False):
     # Only launch the navigation servers that have a defined route through
     # velocity smoothing and collision monitoring. There are no docking clients.
     nav_output = "calibration_unused_cmd_vel" if calibration else "cmd_vel_nav"
@@ -273,7 +294,9 @@ def nav2_actions(parameters, *, autostart=True, tree_path=None, geometry_aware=F
     servers = (
         ("nav2_controller", "controller_server", [("cmd_vel", nav_output)]),
         ("nav2_smoother", "smoother_server", []),
-        ("nav2_planner", "planner_server", []),
+        ("nav2_planner", "planner_server",
+         [("compute_path_to_pose", "compute_path_to_pose_geometric"), ("plan", "plan_geometric")]
+         if directional_planner else []),
         ("nav2_behaviors", "behavior_server", [("cmd_vel", nav_output)]),
         ("nav2_bt_navigator", "bt_navigator", []),
         ("nav2_velocity_smoother", "velocity_smoother", smoother_remaps),
@@ -285,6 +308,8 @@ def nav2_actions(parameters, *, autostart=True, tree_path=None, geometry_aware=F
         needed = {"controller_server", "velocity_smoother", "collision_monitor"}
         servers = tuple(server for server in servers if server[1] in needed)
     navigator = {"default_nav_to_pose_bt_xml": tree_path}
+    if directional_planner:
+        navigator.update(navigators=["navigate_to_pose"], wait_for_service_timeout=4000)
     if geometry_aware:
         navigator["error_code_names"] = ["compute_path_error_code", "follow_path_error_code", "backup_code_id"]
     return [

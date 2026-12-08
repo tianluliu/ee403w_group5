@@ -910,3 +910,203 @@ accepted `40f4990` simulator. Later explorer code preserves optional TF
 diagnostic timing and leaves ordinary decision behavior unchanged.
 The replay maps, regression bag and software test logs are preserved in
 the Mac simulation workspace under `data/benchmarks`.
+
+## Directional departure validation after recovery-01
+
+The recovery-01 bag shows why the second and third frontiers failed. NavFn
+saw free axle cells through the corner approach. The physical monitor
+saw lethal obstacle returns inside the forward SlowZone, where the
+0.05 m/s request became 0.01 m/s. Wheel-feedback-v5 correctly held
+zero duty at that velocity. The bounded retreats themselves succeeded.
+
+The start of the bag clock in the table is 1796717000. Scan rays are
+zero-indexed. Points are metres in `base_link` at the monitor transition,
+reconstructed using the scan stamp, interpolated odom TF and recorded
+static mount. The recording's `base_link -> laser` yaw was π. Keep the
+Pi's verified local mount configuration.
+
+| Time offset (s) | Rays | Axle-frame returns (x, y) |
+|---:|---|---|
+| 66.966 | 642 | (0.6363, −0.4973) |
+| 78.052 | 644 | (0.6466, −0.4967) |
+| 87.544 | 643–645 | x 0.6382–0.6483, y −0.4996 to −0.4894 |
+| 100.147 | 645–646 | x 0.6442–0.6485, y −0.5000 to −0.4942 |
+
+These returns are outside forward HardStop and marked lethal (100) in
+the recorded local costmap. The 80.685 and 87.440 plans share their
+first 0.39 m, although the goals are 0.369 m apart. The explorer's
+0.35 m endpoint suppression could therefore accept the third goal
+even before its nine-second expiry. The 75.907 and 97.012 retreats
+both cleared the slowdown initially. The subsequent plans rejoined
+the same departure, and the rover ended within about 2.2 mm of the
+third goal's dispatch pose. That is zero useful net progress after
+measured travel. The first retreat also made roughly 0.15 m of
+progress, and navigation then reached its first frontier. The first
+progress failure preceded the corner slowdown. During the
+spin-to-translation transition the curve guard reported clear, final
+velocity followed the governor, and travel was roughly 17 mm. The
+slow inner wheel measured about 0.006 m/s near the failure. The
+bag's 1 Hz encoder diagnostics cannot resolve the intervening PWM
+updates or establish a drivetrain fault mechanism for that interval.
+
+The approved V5 launch now searches axle position and heading with the
+directional monitor envelopes and padded stopping footprint. When a
+grid-centred departure is unavailable, it can check a short rolling
+connection from the measured axle pose. A forward monitor hold followed
+by recovery can exclude the failed departure during replanning and
+validation of nearby frontiers. The explorer also distinguishes measured recovery followed
+by no net progress from a stationary failure. This launch retains
+Jazzy RPP and its collision check, the V5 governor, Collision Monitor,
+and the same bounded Physical BackUp. The approach heading threshold
+and frontier standoff come into play before commands reach the
+collision monitor. The production monitor and the loaded V5 envelope
+are unchanged.
+
+### Motor-free regression replay
+
+In the Jazzy VM, source the built overlay and run the test fixture in
+an isolated local ROS domain. Use the real approved V5 profile.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ros2_ws/install/setup.bash
+export LIDAR_ROBOT_ROOT="$PWD" PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+export ROS_DOMAIN_ID=229 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+profile="$HOME/Documents/ee403w_calibration/recovery-01/validated-geometry-v5.json"
+for scene in recorded mirrored corner doorway corridor trapped explore furnished; do
+  python3 tests/replay_physical_navigation.py "$profile" "$scene" "/tmp/physical-replay-$scene" || break
+done
+```
+
+The corner scene reconstructs the leading obstacle from the recorded
+returns. The replay uses the real Jazzy Navigator, RPP, smoother,
+governor, Collision Monitor, directional planner and Physical BackUp.
+In the two exploration scenes the real explorer consumes a grid built
+from synthetic scans. The fixture provides timing, transforms, lease
+services and an idealized axle plant constrained by V5 operating speeds.
+Ground-truth rectangles determine body contacts separately from the
+costmap. The replay checks the navigation and recovery chain in these
+scenes. Physical SLAM accuracy, sustained motor torque and Pi sensor
+scheduling still need live evidence.
+
+Jazzy VM results with the installed profile:
+
+| Scenario | Outcome |
+|---|---|
+| Recorded corner and mirror | Reached both targets after one 0.151–0.154 m retreat each. The rover departed on the clear side. |
+| Offset corner | Reached the target after one 0.152 m retreat. |
+| Doorway | Reached the target directly. |
+| Narrow corridor | Reached the target. One run briefly lost the fresh global costmap and took a bounded retreat before continuing. |
+| Trapped | Recovery rejected with code 714. Stationary from dispatch through abort. |
+| Scan-built room | COMPLETE, 100% ground-truth free-area coverage, and two confirmed simulated stops. |
+| Scan-built furnished room | COMPLETE, 97.35% ground-truth free-area coverage, and two confirmed simulated stops. |
+
+Every run ended stationary with zero body contacts. The final build
+passed 504 Mac and 504 Jazzy unit tests, 18 Jazzy integration tests,
+and the installed-profile integration retest. The single-core ARM VM
+corner run measured 50 ms median and 77 ms p95 planning times. Planner
+CPU fell from about 42 seconds to 5 seconds per corner run after moving
+the search to one worker and using a single ROS executor. Peak planner
+RSS in the final replays was about 98 MiB. These timings are from the VM.
+
+### Incremental Pi update
+
+Push the committed physical branch from the Mac.
+
+```bash
+cd ~/Documents/ee403w_physical_integration
+git push origin HEAD:refs/heads/codex/physical-robot-integration
+```
+
+Stop the existing launch before updating. If the Pi still has local
+edits to the decision period or collision-monitor test window, save
+the patch before pulling. This launch accepts `decision_period_s:=3.0`,
+and the fixture's observation window already allows five seconds.
+
+```bash
+cd ~/ee403w_hardware_feedback
+git status --short
+git pull --ff-only origin codex/physical-robot-integration
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=83 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+export LIDAR_ROBOT_ROOT="$PWD"
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+cd ros2_ws
+colcon build --symlink-install --packages-select robot_base_bridge robot_bringup robot_explorer
+cd ..
+source ros2_ws/install/setup.bash
+ros2 pkg executables robot_base_bridge | grep physical_path_planner
+./scripts/test.sh all
+EE403W_RECOVERY_TEST_PROFILE="$HOME/.config/ee403w/validated-geometry-v5.json" \
+  python3 -m unittest discover -s tests/ros2_integration -p test_physical_collision_monitor.py -v
+```
+
+Use the exact approved profile path from the previous successful run
+if it differs from the example. The ten V5 calibration receipts and
+the approved envelope remain applicable to the unchanged controller,
+geometry, and speed/duty caps. Retain their original files. Arduino
+firmware and serial configuration stay in place.
+
+### One supervised departure trial
+
+Use the shell environment above in each terminal. Keep a second
+operator at the physical motor power disconnect. Start with the rover
+stopped, a visible corner and a clear alternate route. Place all
+obstacles while stopped. Use the existing approved Pi configuration.
+
+```bash
+export RUN="$HOME/rover-runs/directional-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$RUN"
+printf '%s\n' "$RUN"
+ros2 bag record -o "$RUN/bag" --topics \
+  /scan /tf /tf_static /map /odom /plan /local_plan \
+  /global_costmap/costmap /local_costmap/costmap /collision_monitor_state \
+  /cmd_vel_nav /cmd_vel_smoothed_raw /cmd_vel_smoothed /cmd_vel \
+  /physical/path_feasibility /physical/recovery /physical/curve_guard \
+  /physical/encoders /physical/motion_trace /physical/timing /physical/base_fault \
+  /physical/frontier_timing /exploration/complete /rosout
+```
+
+After powered authorization, use the same printed `RUN` in the launch
+terminal. Keep Foxglove off until command, scan and TF timing are stable.
+
+```bash
+export EE403W_WHEEL_FEEDBACK=1 EE403W_PHYSICAL_MOTION_TRACE=1
+export EE403W_VALIDATED_GEOMETRY_FILE="$HOME/.config/ee403w/validated-geometry-v5.json"
+set -o pipefail
+ros2 launch robot_bringup physical_explore.launch.py \
+  config_path:="$HOME/.config/ee403w/robot-feedback-powered.toml" \
+  enable_motion:=true manual_slam_validated:=true autonomous:=true \
+  decision_period_s:=3.0 2>&1 | tee "$RUN/launch.log"
+```
+
+Expect a distinct departure around the corner, or one bounded recovery
+followed by a distinct feasible plan. Require continued measured
+progress, a completed frontier and confirmed STOP/DISARM. An
+unavailable safe departure must stay stationary after STOP/DISARM.
+Treat contact, repeated returns to the same slowdown corridor,
+unexpected rotation, stale scan/TF, or missed STOP/DISARM as failures.
+Keep this command available throughout, and cut motor power if stop
+cannot be confirmed immediately.
+
+```bash
+ros2 service call /physical_base/stop std_srvs/srv/Trigger '{}'
+```
+
+Confirm zero movement and DISARM, then interrupt the launch and the
+recorder. Save `ros2 bag info "$RUN/bag"` with the console log.
+If the new planner cannot pass the supervised trial, stop the rover,
+confirm DISARM, and interrupt the launch before rolling back. The
+previous recovery implementation remains at `b975ad8`.
+
+```bash
+cd ~/ee403w_hardware_feedback
+git switch --detach b975ad871143436f9a9c975ca2c2e50a0373d6cc
+source /opt/ros/jazzy/setup.bash
+cd ros2_ws
+colcon build --symlink-install --packages-select robot_base_bridge robot_bringup robot_explorer
+cd ..
+source ros2_ws/install/setup.bash
+```

@@ -4,6 +4,22 @@ Software baseline: `d0dce8b` (`Add autonomous frontier exploration`).
 
 This document summarizes what the repository currently does and what remains for physical integration.
 
+## Physical departure after recovery-01
+
+The Pi confirmed three measured 0.15 m V5 retreats and the first
+frontier. Subsequent arrivals at the same front-right corner repeatedly
+triggered forward SlowZone. The 20% final command was below V5's minimum
+sustaining translation speed. Nearby frontiers shared the approach.
+The physical candidate now checks heading, directional monitor regions,
+measured stopping volume and blocked departures during planning. It
+retains the approved V5 profile and all stop/authorization checks.
+See [the recorded returns and incremental trial](../PHYSICAL_DEPLOYMENT.md#directional-departure-validation-after-recovery-01).
+The closed-loop Jazzy replay passed the reconstructed corner, mirror,
+offset corner, doorway, corridor and trapped checks with zero contacts
+and stationary termination. Two scan-built exploration scenes reached
+COMPLETE at 100% and 97.35% ground-truth free-area coverage. The new
+planner still needs a supervised Pi run.
+
 ## Simulation acceptance and physical candidate
 
 Simulation runtime `40f4990` passed nine of ten held-out missions with

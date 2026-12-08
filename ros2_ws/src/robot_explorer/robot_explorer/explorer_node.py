@@ -241,6 +241,7 @@ class ExplorerNode(Node):
         self._escape_start = None
         self._failed_path = None
         self._recovery_rejection = None
+        self._recovery_succeeded = False
         self._goal_dispatch_ns = 0
         self._alternate = None
         self._alternate_from = None
@@ -564,16 +565,18 @@ class ExplorerNode(Node):
         except ValueError:
             return
         if (isinstance(event, dict) and self._state in (self.NAVIGATING, self.REVOKING)
-                and event.get("event") == "rejected"
                 and isinstance(event.get("stamp_ns"), int) and event["stamp_ns"] >= self._goal_dispatch_ns):
-            self._recovery_rejection = event.get("reason")
+            if event.get("event") == "rejected":
+                self._recovery_rejection = event.get("reason")
+            elif event.get("event") == "succeeded":
+                self._recovery_succeeded = True
 
     @staticmethod
     def _path_points(path):
         return [(p.pose.position.x, p.pose.position.y) for p in path.poses]
 
-    def _alternative_after_stop(self, end):
-        if (self._recovery_rejection not in ("no_safe_maneuver", "swept_obstruction")
+    def _alternative_after_stop(self, end, *, returned_after_recovery=False):
+        if (not returned_after_recovery and self._recovery_rejection not in ("no_safe_maneuver", "swept_obstruction")
                 or end is None or not self._failed_path):
             return False
         if self._alternate_from and math.hypot(end[0] - self._alternate_from[0],
@@ -591,7 +594,8 @@ class ExplorerNode(Node):
             return False
         self._alternate = axle, heading, time.monotonic() + 12.0
         self._alternate_from = end
-        self._fail_latched_goal("swept recovery blocked; check a different departure after confirmed DISARM")
+        reason = "returned to the blocked departure after measured recovery" if returned_after_recovery else "swept recovery blocked"
+        self._fail_latched_goal(f"{reason}; check a different departure after confirmed DISARM")
         return True
 
     def _enter_trapped(self, reason):
@@ -1261,6 +1265,7 @@ class ExplorerNode(Node):
             self._escape_start = self._escape_pose()
             self._failed_path = None
             self._recovery_rejection = None
+            self._recovery_succeeded = False
             self._goal_dispatch_ns = self.get_clock().now().nanoseconds
         try:
             future = self._nav_client.send_goal_async(request)
@@ -1382,7 +1387,12 @@ class ExplorerNode(Node):
                 self._enter_trapped("physical navigation failed with stale odometry")
                 return
             if not meaningful_displacement(self._escape_start, end):
-                self._enter_trapped("physical navigation and bounded recovery failed without measured motion")
+                if self._recovery_succeeded:
+                    if self._alternative_after_stop(end, returned_after_recovery=True):
+                        return
+                    self._enter_trapped("bounded recovery moved but navigation returned without net progress")
+                else:
+                    self._enter_trapped("physical navigation and bounded recovery failed without measured motion")
                 return
 
         self._fail_latched_goal(

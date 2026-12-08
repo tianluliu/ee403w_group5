@@ -193,9 +193,9 @@ class PhysicalBackup(Node):
             return Clearance(reason="insufficient_coverage", detail="no valid returns", **stamps)
         return Clearance(tuple(points), pose, **stamps)
 
-    def _report(self, event, sample=None, *, reason="", detail=""):
+    def _report(self, event, sample=None, *, reason="", detail="", **motion):
         data = {"event": event, "reason": reason, "detail": detail, "maneuver": self._selected,
-                "stamp_ns": self.get_clock().now().nanoseconds}
+                "stamp_ns": self.get_clock().now().nanoseconds, **motion}
         if sample:
             data.update(scan_stamp_ns=sample.scan_stamp_ns, tf_stamp_ns=sample.tf_stamp_ns)
         self._diagnostics.publish(String(data=json.dumps(data)))
@@ -404,6 +404,11 @@ class PhysicalBackup(Node):
             self._motion_sent |= bool(linear)
             handle.publish_feedback(BackUp.Feedback(distance_traveled=retreat.distance_m))
         else:
+            if retreat.status in (RetreatStatus.SUCCEEDED, RetreatStatus.TURN_SUCCEEDED):
+                yaw = (math.copysign(retreat.progress_rad, retreat.angle)
+                       if retreat.status == RetreatStatus.TURN_SUCCEEDED else 0.0)
+                self._report("succeeded", sample if self._selected else None,
+                             distance_m=retreat.distance_m, yaw_rad=yaw)
             finished.set_result(self._result(handle, retreat.status, now - self._started))
 
     def _resume_if_waiting(self, sample):

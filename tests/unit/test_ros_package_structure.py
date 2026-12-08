@@ -181,6 +181,7 @@ class PackageMetadataTests(unittest.TestCase):
         expected = {
             "robot_base_bridge": {
                 "physical_backup_node": ("robot_base_bridge.physical_backup_node", "main"),
+                "physical_path_planner": ("robot_base_bridge.physical_path_planner", "main"),
                 "physical_base_node": ("robot_base_bridge.physical_base_node", "main"),
                 "physical_twist_governor": ("robot_base_bridge.physical_twist_governor", "main"),
                 "heartbeat_node": (
@@ -455,6 +456,18 @@ class SafetyBoundaryTests(unittest.TestCase):
                     tokens = [token for token in tokens if token not in {
                         "cmd_vel_smoothed", "cmd_vel_smoothed_raw", "Twist", "TwistStamped",
                         "geometry_msgs.msg.TwistStamped", "lidar_robot.wheel_feedback.Twist",
+                    }]
+
+                if relative == "robot_base_bridge/robot_base_bridge/physical_path_planner.py":
+                    publishers = [
+                        ast.unparse(call) for call in ast.walk(ast.parse(path.read_text()))
+                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and call.func.attr == "create_publisher"
+                    ]
+                    self.assertCountEqual(publishers, ["self.create_publisher(Path, '/plan', 1)",
+                                                       "self.create_publisher(String, '/physical/path_feasibility', 10)"])
+                    tokens = [token for token in tokens if token not in {
+                        "/cmd_vel_smoothed", "TwistStamped", "geometry_msgs.msg.TwistStamped",
                     }]
 
                 if path.read_text().strip():
@@ -772,7 +785,11 @@ class PhysicalExploreLaunchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stopping bounds for wheel-feedback-v5"):
             env["_exploration_actions"](None)
         env["ValidatedGeometry"].load.return_value.drive_control = env["FEEDBACK_PROFILE"]
+        env["ValidatedGeometry"].load.return_value.forward_stop_m = 0.10
+        env["Node"].reset_mock()
         env["_exploration_actions"](None)
+        params = env["Node"].call_args_list[0].kwargs["parameters"][0]
+        self.assertAlmostEqual(params["standoff_m"], 0.43)
 
 
 if __name__ == "__main__":

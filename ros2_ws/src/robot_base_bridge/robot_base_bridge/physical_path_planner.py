@@ -1,0 +1,227 @@
+"""Compute heading-aware paths for the approved physical feedback profile."""
+
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+import json
+import math
+import time
+
+import rclpy
+from geometry_msgs.msg import PoseStamped, TwistStamped
+from nav2_msgs.action import ComputePathToPose
+from nav2_msgs.msg import CollisionMonitorState
+from nav_msgs.msg import OccupancyGrid, Path
+from std_msgs.msg import String
+from rclpy._rclpy_pybind11 import RCLError
+from rclpy.action import ActionServer, CancelResponse
+from rclpy.duration import Duration
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.task import Future
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformException, TransformListener
+
+from lidar_robot.directional_navigation import DirectionalPlanner, Grid
+from lidar_robot.recovery_geometry import AxleEnvelope, departure_heading
+from lidar_robot.validated_geometry import ValidatedGeometry
+
+
+def _yaw(q):
+    return math.atan2(2 * q.w * q.z, 1 - 2 * q.z * q.z)
+
+
+class PhysicalPathPlanner(Node):
+    def __init__(self):
+        super().__init__("physical_path_planner")
+        self._profile = ValidatedGeometry.load(self.declare_parameter("geometry_profile", "").value)
+        self._forward = self._envelope("hold_forward")
+        self._turns = {1: self._envelope("hold_rotate_left"), -1: self._envelope("hold_rotate_right")}
+        self._grid = None
+        self._last_route = (0.0, ())
+        self._last_forward = -math.inf
+        self._last_hold = -math.inf
+        self._blocked_departures = deque(maxlen=8)
+        self._planning = False
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="physical-path")
+        self._tf = Buffer()
+        self._listener = TransformListener(self._tf, self)
+        self.create_subscription(
+            OccupancyGrid, "/global_costmap/costmap", self._on_grid,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+        )
+        self.create_subscription(String, "/physical/recovery", self._on_recovery, 10)
+        self.create_subscription(TwistStamped, "/cmd_vel_smoothed", self._on_command, 1)
+        self.create_subscription(CollisionMonitorState, "/collision_monitor_state", self._on_collision, 10)
+        self._path_pub = self.create_publisher(Path, "/plan", 1)
+        self._diagnostics = self.create_publisher(String, "/physical/path_feasibility", 10)
+        self._action = ActionServer(
+            self, ComputePathToPose, "compute_path_to_pose", execute_callback=self._execute,
+            cancel_callback=lambda _: CancelResponse.ACCEPT,
+        )
+
+    def _envelope(self, key):
+        return AxleEnvelope(*json.loads(self.declare_parameter(key, "").value))
+
+    def _on_grid(self, grid):
+        self._grid = grid
+
+    def _on_command(self, msg):
+        if msg.twist.linear.x > 0.0005:
+            self._last_forward = time.monotonic()
+
+    def _on_collision(self, msg):
+        now = time.monotonic()
+        if (msg.polygon_name in ("VelocityPolygonSlow", "VelocityPolygonHardStop")
+                and now - self._last_forward < 0.25):
+            self._last_hold = now
+
+    def _on_recovery(self, msg):
+        try:
+            event = json.loads(msg.data)
+            if event["event"] != "selected" or time.monotonic() - self._last_hold >= 5.0:
+                return
+            axle = self._axle()[:2]
+        except (TransformException, ValueError, KeyError, TypeError):
+            return
+        recorded, points = self._last_route
+        heading = departure_heading(points, axle) if time.monotonic() - recorded < 5.0 else None
+        if heading is not None:
+            self._blocked_departures.append((time.monotonic(), (*axle, heading)))
+
+    def _recent(self, stamp, seconds):
+        age = self.get_clock().now().nanoseconds - Time.from_msg(stamp).nanoseconds
+        return 0 <= age < seconds * 1e9
+
+    def _start(self, request):
+        if request.use_start:
+            if request.start.header.frame_id != "map":
+                raise ValueError("start outside map frame")
+            pose = request.start.pose
+            return pose.position.x, pose.position.y, _yaw(pose.orientation)
+        return self._axle()
+
+    def _axle(self):
+        transform = self._tf.lookup_transform("map", "base_link", Time())
+        age = (self.get_clock().now().nanoseconds - Time.from_msg(transform.header.stamp).nanoseconds) / 1e9
+        if not 0 <= age < 0.5:
+            raise ValueError(f"stale map to axle transform (age={age:.3f} s)")
+        pose = transform.transform
+        return pose.translation.x, pose.translation.y, _yaw(pose.rotation)
+
+    async def _execute(self, handle):
+        # Keep DDS callbacks on the single-threaded ROS executor. A worker
+        # runs at most one search while sensor messages continue to arrive.
+        if self._planning:
+            handle.abort()
+            return ComputePathToPose.Result(error_code=ComputePathToPose.Result.TIMEOUT,
+                                            error_msg="directional planner busy")
+        self._planning = True
+        executor = self.executor
+        completion = Future(executor=executor)
+
+        def search_finished(pending):
+            try:
+                completion.set_result(pending.result())
+            except Exception as exc:
+                completion.set_exception(exc)
+            executor.wake()
+
+        began = time.monotonic()
+        self._worker.submit(self._compute, handle.request, began).add_done_callback(search_finished)
+        try:
+            result = await completion
+        finally:
+            self._planning = False
+
+        if handle.is_cancel_requested:
+            handle.canceled()
+            return ComputePathToPose.Result()
+        self._diagnostics.publish(String(data=json.dumps({
+            "stamp_ns": self.get_clock().now().nanoseconds, "reason": result.error_msg or "clear",
+            "planning_s": time.monotonic() - began, "path_poses": len(result.path.poses),
+        })))
+        if result.error_code == result.NONE:
+            self._last_route = (time.monotonic(), tuple(
+                (item.pose.position.x, item.pose.position.y) for item in result.path.poses
+            ))
+            self._path_pub.publish(result.path)
+            handle.succeed()
+        else:
+            handle.abort()
+        return result
+
+    def _compute(self, request, began):
+        result = ComputePathToPose.Result()
+
+        def fail(code, reason):
+            result.error_code = code
+            result.error_msg = reason
+            return result
+
+        if request.planner_id not in ("", "GridBased"):
+            return fail(result.INVALID_PLANNER, "unknown physical planner id")
+        grid = self._grid
+        if grid is None or not self._recent(grid.header.stamp, 2.0):
+            return fail(result.TIMEOUT, "physical global costmap unavailable")
+        info = grid.info
+        origin = info.origin
+        if (grid.header.frame_id != "map" or request.goal.header.frame_id != "map"
+                or abs(_yaw(origin.orientation)) > 1e-6):
+            return fail(result.TF_ERROR, "invalid physical planning frames")
+        if (not math.isfinite(info.resolution) or info.resolution <= 0
+                or len(grid.data) != info.width * info.height):
+            return fail(result.UNKNOWN, "invalid physical costmap")
+        # Let queued transforms arrive without accepting an older transform.
+        # The ROS executor continues draining the listener while we wait.
+        tf_deadline = began + 0.08
+        while True:
+            try:
+                start = self._start(request)
+                break
+            except (TransformException, ValueError) as exc:
+                if request.use_start or time.monotonic() >= tf_deadline:
+                    return fail(result.TF_ERROR, str(exc))
+                time.sleep(0.01)
+        goal_pose = request.goal.pose
+        goal = goal_pose.position.x, goal_pose.position.y, _yaw(goal_pose.orientation)
+        if not all(map(math.isfinite, (*start, *goal, origin.position.x, origin.position.y))):
+            return fail(result.TF_ERROR, "invalid physical planning pose")
+        planner = DirectionalPlanner(
+            Grid(info.width, info.height, info.resolution, grid.data, (origin.position.x, origin.position.y)),
+            self._profile, self._forward, self._turns,
+        )
+        blocked = [departure for marked, departure in tuple(self._blocked_departures)
+                   if began - marked < 60.0]
+        route, reason = planner.plan(start, goal, blocked_departures=blocked)
+        if not route:
+            return fail(result.TIMEOUT if reason == "search_deadline" else result.NO_VALID_PATH, reason)
+        path = Path()
+        path.header.frame_id = "map"
+        path.header.stamp = self.get_clock().now().to_msg()
+        for x, y, yaw in route:
+            pose = PoseStamped()
+            pose.header = path.header
+            pose.pose.position.x, pose.pose.position.y = x, y
+            pose.pose.orientation.z = math.sin(yaw / 2)
+            pose.pose.orientation.w = math.cos(yaw / 2)
+            path.poses.append(pose)
+        result.path = path
+        result.planning_time = Duration(seconds=time.monotonic() - began).to_msg()
+        return result
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = PhysicalPathPlanner()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    except RCLError:
+        if rclpy.ok():
+            raise
+    finally:
+        node._worker.shutdown()
+        node.destroy_node()
+        rclpy.try_shutdown()

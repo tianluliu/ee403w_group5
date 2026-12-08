@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 from dataclasses import astuple
 
 from launch import LaunchDescription
@@ -36,6 +37,10 @@ def _exploration_actions(context):
         decision = float(LaunchConfiguration("decision_period_s").perform(context))
         if not math.isfinite(decision) or decision <= 0:
             raise ValueError("decision_period_s must be positive and finite")
+        if os.environ.get("EE403W_WHEEL_FEEDBACK") == "1":
+            # Leave a known-free stopping sweep between the axle goal and
+            # the frontier. The extra cell covers grid discretization.
+            parameters["standoff_m"] = max(0.20, envelope.front + envelope.margin + profile.forward_stop_m + 0.05)
         parameters.update(decision_period_s=decision, persistence_checks=2, settle_time_s=0.5,
                           failure_suppression_s=9.0,
                           prepare_motion_service="/physical_base/prepare_autonomous_motion",

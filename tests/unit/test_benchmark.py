@@ -84,7 +84,7 @@ class SupervisorObservationTests(unittest.TestCase):
                     "_cancel_faulted_goal", "_on_fault_stop", "_on_nav_goal_response", "_on_nav_result",
                     "_publish_goal_keepalive", "_end_navigation", "_finish_nav_result", "_physical_timing_event",
                     "_cleanup_suppressed", "_is_suppressed", "_escape_pose", "_enter_trapped",
-                    "_alternative_after_stop", "_path_points"}
+                    "_alternative_after_stop", "_on_recovery_event", "_path_points"}
         cls.body = [n for n in cls.body if isinstance(n, ast.Assign)
                     or isinstance(n, ast.FunctionDef) and n.name in selected]
         cls.bases = []
@@ -94,7 +94,7 @@ class SupervisorObservationTests(unittest.TestCase):
         import math
         from lidar_robot.exploration import clear_frontier_start
         from lidar_robot.recovery_geometry import departure_heading, meaningful_displacement
-        namespace = {"meaningful_displacement": meaningful_displacement, "departure_heading": departure_heading,
+        namespace = {"json": json, "meaningful_displacement": meaningful_displacement, "departure_heading": departure_heading,
                      "Time": SimpleNamespace, "stamp_ns": lambda stamp: stamp, "time": time, "math": math, "Bool": SimpleNamespace,
                      "clear_frontier_start": clear_frontier_start,
                      "Trigger": SimpleNamespace(Request=SimpleNamespace), "String": SimpleNamespace,
@@ -106,6 +106,7 @@ class SupervisorObservationTests(unittest.TestCase):
         exec(compile(module, str(path), 'exec'), namespace)
         node = namespace['ExplorerNode']()
         node._benchmark = None
+        node._recovery_succeeded = False
         node._axle_frontier_geometry = None
         node._evaluation_pub = None
         node._last_completion_sample = None
@@ -584,6 +585,24 @@ class PhysicalExplorerServiceTests(unittest.TestCase):
         node._evaluate()
         node._nav_client.send_goal_async.assert_not_called()
         node._complete_pub.publish.assert_not_called()
+
+    def test_measured_retreat_followed_by_return_to_start_checks_a_different_departure(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        node = self.node()
+        node._readiness_topic = "/physical/timing"
+        node._state = node.NAVIGATING
+        node._goal_dispatch_ns = 1
+        node._escape_start = (1.0, 2.0, 0.0)
+        node._escape_pose = lambda: node._escape_start
+        node._alternative_after_stop = Mock(return_value=True)
+        node._on_recovery_event(SimpleNamespace(data=json.dumps({
+            "event": "succeeded", "stamp_ns": 2, "maneuver": "reverse", "distance_m": 0.15,
+        })))
+        node._finish_nav_result(SimpleNamespace(status=6, result=SimpleNamespace(error_code=1)))
+        node._alternative_after_stop.assert_called_once_with(node._escape_start, returned_after_recovery=True)
+        self.assertNotEqual(node._state, node.TRAPPED)
 
     def test_geometry_recovery_failure_traps_after_disarm_even_if_navigation_moved(self):
         from concurrent.futures import Future
